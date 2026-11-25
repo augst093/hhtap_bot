@@ -71,6 +71,7 @@ from services.c1_route import (
     C1_LEADS,
     format_c1_route_page,
     make_c1_route_keyboard,
+    make_c1_sectors_keyboard,
 )
 
 # Настройка логирования
@@ -1627,6 +1628,29 @@ async def handle_c1_route_callback(callback: CallbackQuery):
     except Exception:
         pass
     await callback.answer(f"📦 Ц-1 • Стр. {page_idx + 1}")
+
+
+@router.callback_query(F.data == "c1_sectors")
+async def handle_c1_sectors_callback(callback: CallbackQuery):
+    """Открывает меню выбора сектора Ц-1 в 1 клик."""
+    kb = make_c1_sectors_keyboard()
+    try:
+        await callback.message.edit_text(
+            "🗺 <b>Выберите сектор Ц-1 для мгновенного перехода:</b>\n\n"
+            "• <b>🏢 1. Хамид Олимжон (Банк Ипак Йули)</b> — 12 мест\n"
+            "• <b>🏘 2. Массив Буюк Ипак Йули (дома 26-31)</b> — 17 мест\n"
+            "• <b>🌳 3. Экопарк & Тараккиёт</b> — 5 мест\n"
+            "• <b>🍕 4. Улица Узбекистон Овози</b> — 9 мест\n"
+            "• <b>☕️ 5. Улица Садыка Азимова</b> — 12 мест\n"
+            "• <b>💈 6. Улица Яхъё Гулямова</b> — 8 мест\n"
+            "• <b>🏙 7. Улица Шахрисабз & Истикбол</b> — 55 мест\n\n"
+            "👇 <i>Нажмите сектор, где вы сейчас находитесь:</i>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+        )
+    except Exception:
+        pass
+    await callback.answer("Секторы Ц-1")
 
 
 @router.callback_query(F.data == "c1_noop")
