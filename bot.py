@@ -67,6 +67,11 @@ from services.high_chance_parser import (
     rank_google_reviews_leads,
     rank_instagram_low_followers_leads,
 )
+from services.c1_route import (
+    C1_LEADS,
+    format_c1_route_page,
+    make_c1_route_keyboard,
+)
 
 # Настройка логирования
 logging.basicConfig(
@@ -1061,11 +1066,18 @@ HC_PAGE_SIZE = 5
 def make_hc_main_inline_keyboard(last_loc: Optional[str] = None) -> InlineKeyboardMarkup:
     """
     Главные ИНЛАЙН-КНОПКИ внутри Парсера высоких шансов продаж:
-    1) ⭐️ Google Reviews (плохие отзывы и их малое количество)
-    2) 📸 Instagram (мало подписчиков и слабый поток из инсты)
-    3) ✍️ Ввести СВОЮ улицу / любую локацию вручную
+    1) 🗺 Экспресс-Рейд: Ц-1 (Ипак Йули ➔ Экопарк)
+    2) ⭐️ Google Reviews (плохие отзывы и их малое количество)
+    3) 📸 Instagram (мало подписчиков и слабый поток из инсты)
+    4) ✍️ Ввести СВОЮ улицу / любую локацию вручную
     """
     rows: List[List[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text="🗺 Экспресс-Рейд: Ц-1 (Ипак Йули ➔ Экопарк)",
+                callback_data="c1_route:0",
+            )
+        ],
         [
             InlineKeyboardButton(
                 text="⭐️ Google Reviews (Плохие отзывы / мало оценок)",
@@ -1588,6 +1600,38 @@ async def execute_high_chance_gps_scan(
                 parse_mode=ParseMode.HTML,
                 reply_markup=make_hc_main_inline_keyboard(),
             )
+
+
+@router.message(Command("c1"))
+@router.message(Command("raid_c1"))
+async def handle_cmd_c1_route(message: Message):
+    """Мгновенное открытие пешего маршрута Ц-1 (Ипак Йули -> Экопарк)."""
+    text = format_c1_route_page(0)
+    kb = make_c1_route_keyboard(0)
+    await message.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+
+
+@router.callback_query(F.data.startswith("c1_route:"))
+async def handle_c1_route_callback(callback: CallbackQuery):
+    parts = callback.data.split(":")
+    page_idx = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+    text = format_c1_route_page(page_idx)
+    kb = make_c1_route_keyboard(page_idx)
+    try:
+        await callback.message.edit_text(
+            text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+            disable_web_page_preview=True,
+        )
+    except Exception:
+        pass
+    await callback.answer(f"📦 Ц-1 • Стр. {page_idx + 1}")
+
+
+@router.callback_query(F.data == "c1_noop")
+async def handle_c1_noop(callback: CallbackQuery):
+    await callback.answer("Используйте стрелки ⬅️ Назад и Дальше (Ещё 5) ➡️ для листания маршрута")
 
 
 @router.message(Command("parser"))
@@ -2883,6 +2927,11 @@ async def handle_text_message(message: Message):
     user_id = message.from_user.id if message.from_user else 0
     current_mode = user_modes.get(user_id, "google")
     url_match = MAPS_URL_REGEX.search(text)
+
+    # 0. Мгновенный вызов готового пешего маршрута Ц-1 (Ипак Йули -> Экопарк)
+    if not url_match and text.lower() in ("ц1", "ц-1", "/c1", "рейд ц1", "рейд ц-1", "маршрут ц1", "маршрут ц-1", "экопарк"):
+        await handle_cmd_c1_route(message)
+        return
 
     # 1. Если пользователь написал название бизнеса с припиской 'insta' / 'инста'
     #    (например: 'Kamolon Osh insta', 'Камолон Ош инста', 'Roni инста') —
