@@ -4,6 +4,7 @@ import html
 import logging
 import re
 import sys
+import urllib.parse
 import uuid
 from dataclasses import dataclass
 from typing import Dict, List, Optional
@@ -73,6 +74,18 @@ from services.c1_route import (
     make_c1_route_keyboard,
     make_c1_sectors_keyboard,
 )
+from services.maps_nfc_service import (
+    TWOGIS_ANY_URL_REGEX,
+    YANDEX_ANY_URL_REGEX,
+    ExternalMapPlace,
+    extract_2gis_search_query,
+    extract_yandex_search_query,
+    format_external_map_card,
+    resolve_direct_2gis_url,
+    resolve_direct_yandex_url,
+    search_2gis_places,
+    search_yandex_places,
+)
 
 # Настройка логирования
 logging.basicConfig(
@@ -104,14 +117,18 @@ OBJECTION_TITLES = {
 BTN_HIGH_CHANCE = "🎯 Парсер высоких шансов продаж"
 BTN_MODE_GOOGLE = "⭐️ Google Reviews NFC"
 BTN_MODE_INSTA = "📸 Instagram NFC"
+BTN_MODE_YANDEX = "🟡 Яндекс Карты NFC"
+BTN_MODE_2GIS = "🟢 2ГИС NFC"
 BTN_HUNT_MENU = "🎯 Автопоиск ТОП-лидов"
 BTN_QUICK_RAID = "🔥 Быстрый рейд (Топ-5)"
 BTN_CRM = "📋 Мои сделки (CRM)"
 BTN_STATS = "📊 База и критерии"
 BTN_RESET_SEEN = "🔄 Сбросить просмотренные"
 
-# Текущий выбранный режим пользователя: "google" (по умолчанию) или "insta"
+# Текущий выбранный режим пользователя: "google" (по умолчанию), "insta", "yandex" или "2gis"
 user_modes: Dict[int, str] = {}
+# Кэш найденных карточек Яндекс Карт и 2ГИС для переключения между филиалами
+extmap_cache: Dict[str, List[ExternalMapPlace]] = {}
 # Ожидание ввода локации для Парсера высоких шансов продаж: user_id -> "google" | "insta" | "choose"
 user_hc_pending_mode: Dict[int, str] = {}
 # Последняя введённая пользователем локация для быстрого переключения в 1 клик
@@ -218,7 +235,7 @@ def cache_carousel_batch(
 # Клавиатуры и карточки
 # ==============================================================================
 def make_main_reply_keyboard() -> ReplyKeyboardMarkup:
-    """Постоянное нижнее меню с Парсером высоких шансов продаж, режимами (Google Reviews / Instagram NFC) и Автопоиском."""
+    """Постоянное нижнее меню с Парсером высоких шансов продаж, режимами (Google / Instagram / Яндекс / 2ГИС) и Автопоиском."""
     return ReplyKeyboardMarkup(
         keyboard=[
             [
@@ -227,6 +244,10 @@ def make_main_reply_keyboard() -> ReplyKeyboardMarkup:
             [
                 KeyboardButton(text=BTN_MODE_GOOGLE),
                 KeyboardButton(text=BTN_MODE_INSTA),
+            ],
+            [
+                KeyboardButton(text=BTN_MODE_YANDEX),
+                KeyboardButton(text=BTN_MODE_2GIS),
             ],
             [
                 KeyboardButton(text=BTN_HUNT_MENU),
@@ -262,6 +283,16 @@ def make_start_mode_inline_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(
                     text="📸 Instagram NFC",
                     callback_data="mode:insta",
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🟡 Яндекс Карты NFC",
+                    callback_data="mode:yandex",
+                ),
+                InlineKeyboardButton(
+                    text="🟢 2ГИС NFC",
+                    callback_data="mode:2gis",
                 ),
             ],
             [
@@ -1020,10 +1051,12 @@ def format_main_welcome_text() -> str:
         "👋 <b>Добро пожаловать в комбайн лидогенерации HHtap!</b>\n\n"
         f"{mode_desc}\n"
         f"{ai_desc}\n\n"
-        "🧭 <b>ТРИ РАБОЧИХ МОДУЛЯ БОТА:</b>\n"
-        "1️⃣ <b>🎯 Парсер высоких шансов продаж (ПО ЛОКАЦИИ):</b> собирает ВСЕ бизнесы на выбранной улице и выдаёт пачками по <b>5 ЛУЧШИХ</b> в двух режимах: <b>⭐️ Google Reviews</b> (плохие отзывы / мало оценок) и <b>📸 Instagram</b> (мало подписчиков / слабый поток)!\n"
+        "🧭 <b>РАБОЧИЕ МОДУЛИ БОТА:</b>\n"
+        "1️⃣ <b>🎯 Парсер высоких шансов продаж (ПО ЛОКАЦИИ):</b> собирает ВСЕ бизнесы на выбранной улице и выдаёт пачками по <b>5 ЛУЧШИХ</b> в двух режимах: <b>⭐️ Google Reviews</b> и <b>📸 Instagram</b>!\n"
         "2️⃣ <b>⭐️ Google Reviews NFC:</b> точечный поиск заведений, 2 прямые ссылки для NFC Tools, контакты и ИИ-питчи.\n"
-        "3️⃣ <b>📸 Instagram NFC:</b> мгновенный поиск Instagram любого бизнеса по названию с припиской <code>инста</code>/<code>insta</code> (например: <code>Kamolon Osh insta</code> или <code>Камолон Ош инста</code>), либо по <code>@username</code> / ссылке!"
+        "3️⃣ <b>📸 Instagram NFC:</b> поиск по названию с припиской <code>инста</code>/<code>insta</code> (<code>Kamolon Osh insta</code>), либо по <code>@username</code> / ссылке.\n"
+        "4️⃣ <b>🟡 Яндекс Карты NFC:</b> поиск с припиской <code>яндекс</code>/<code>yandex</code>/<code>tandex</code> (например: <code>Kamolon Osh яндекс</code> или <code>Roni, Яндекс</code>) или через кнопку режима!\n"
+        "5️⃣ <b>🟢 2ГИС NFC:</b> поиск с припиской <code>2гис</code>/<code>2gis</code> (например: <code>Roni 2гис</code> или <code>Чайкоф, 2ГИС</code>) или через кнопку режима!"
     )
 
 
@@ -1036,6 +1069,30 @@ def format_insta_mode_prompt() -> str:
         "• Полную ссылку: <code>https://www.instagram.com/phoenix_math_school/</code>\n\n"
         "⚡️ Бот мгновенно выдаст <b>2 готовые ссылки для записи в NFC Tools</b> "
         "(основную с <code>igsh</code> для iOS/Android и прямой Deep Link) + кнопки генерации ИИ-питчей и Комбо-оффера!"
+    )
+
+
+def format_yandex_mode_prompt() -> str:
+    return (
+        "🟡 <b>Включён режим: Яндекс Карты NFC</b>\n\n"
+        "Отправьте <b>название любого заведения</b> (или прямую ссылку на Яндекс Карты) — "
+        "бот сразу найдёт организацию и выдаст готовые ссылки для отзывов в NFC Tools!\n\n"
+        "💡 <i>Лайфхак: из любого другого режима просто допишите <code>яндекс</code> / <code>yandex</code> / <code>tandex</code> в конце:</i>\n"
+        "• <code>Kamolon Osh яндекс</code>\n"
+        "• <code>Roni Pizza, Яндекс</code>\n"
+        "• <code>Soul Bakery Паркент yandex</code>"
+    )
+
+
+def format_2gis_mode_prompt() -> str:
+    return (
+        "🟢 <b>Включён режим: 2ГИС NFC</b>\n\n"
+        "Отправьте <b>название любого заведения</b> (или прямую ссылку на 2ГИС) — "
+        "бот сразу найдёт фирму, рейтинг и выдаст готовые ссылки на отзывы для NFC Tools!\n\n"
+        "💡 <i>Лайфхак: из любого другого режима просто допишите <code>2гис</code> / <code>2gis</code> в конце:</i>\n"
+        "• <code>Roni Pizza 2гис</code>\n"
+        "• <code>Чайкоф Ц1, 2ГИС</code>\n"
+        "• <code>Kamolon Osh 2gis</code>"
     )
 
 
@@ -2027,15 +2084,46 @@ async def handle_mode_insta_btn(message: Message):
     )
 
 
+@router.message(Command("yandex"))
+@router.message(F.text == BTN_MODE_YANDEX)
+async def handle_mode_yandex_btn(message: Message):
+    """Переключение в режим Яндекс Карты NFC."""
+    if message.from_user:
+        user_modes[message.from_user.id] = "yandex"
+        user_hc_pending_mode.pop(message.from_user.id, None)
+
+    await message.answer(
+        format_yandex_mode_prompt(),
+        parse_mode=ParseMode.HTML,
+        reply_markup=make_main_reply_keyboard(),
+    )
+
+
+@router.message(Command("2gis"))
+@router.message(F.text == BTN_MODE_2GIS)
+async def handle_mode_2gis_btn(message: Message):
+    """Переключение в режим 2ГИС NFC."""
+    if message.from_user:
+        user_modes[message.from_user.id] = "2gis"
+        user_hc_pending_mode.pop(message.from_user.id, None)
+
+    await message.answer(
+        format_2gis_mode_prompt(),
+        parse_mode=ParseMode.HTML,
+        reply_markup=make_main_reply_keyboard(),
+    )
+
+
 @router.callback_query(F.data.startswith("mode:"))
 async def handle_mode_callbacks(callback: CallbackQuery):
-    """Обработка Inline-кнопок переключения режима (mode:google, mode:insta, mode:main)."""
+    """Обработка Inline-кнопок переключения режима (mode:google, mode:insta, mode:yandex, mode:2gis, mode:main)."""
     parts = callback.data.split(":")
     target = parts[1] if len(parts) > 1 else "main"
     user_id = callback.from_user.id if callback.from_user else 0
 
     if target == "insta":
         user_modes[user_id] = "insta"
+        user_hc_pending_mode.pop(user_id, None)
         await callback.message.answer(
             format_insta_mode_prompt(),
             parse_mode=ParseMode.HTML,
@@ -2044,8 +2132,31 @@ async def handle_mode_callbacks(callback: CallbackQuery):
         await callback.answer("📸 Режим Instagram NFC включён")
         return
 
+    if target == "yandex":
+        user_modes[user_id] = "yandex"
+        user_hc_pending_mode.pop(user_id, None)
+        await callback.message.answer(
+            format_yandex_mode_prompt(),
+            parse_mode=ParseMode.HTML,
+            reply_markup=make_main_reply_keyboard(),
+        )
+        await callback.answer("🟡 Режим Яндекс Карты NFC включён")
+        return
+
+    if target == "2gis":
+        user_modes[user_id] = "2gis"
+        user_hc_pending_mode.pop(user_id, None)
+        await callback.message.answer(
+            format_2gis_mode_prompt(),
+            parse_mode=ParseMode.HTML,
+            reply_markup=make_main_reply_keyboard(),
+        )
+        await callback.answer("🟢 Режим 2ГИС NFC включён")
+        return
+
     if target == "google":
         user_modes[user_id] = "google"
+        user_hc_pending_mode.pop(user_id, None)
         text = (
             "⭐️ <b>Включён режим: Google Reviews NFC</b>\n\n"
             "Отправьте название заведения и улицу, ссылку Google Maps или выберите нишу для Автопоиска ТОП-5:"
@@ -2060,12 +2171,158 @@ async def handle_mode_callbacks(callback: CallbackQuery):
 
     # mode:main — возврат в главное меню
     user_modes[user_id] = "google"
+    user_hc_pending_mode.pop(user_id, None)
     await callback.message.answer(
         format_main_welcome_text(),
         parse_mode=ParseMode.HTML,
         reply_markup=make_start_mode_inline_keyboard(),
     )
     await callback.answer("Главное меню")
+
+
+def make_external_map_card_keyboard(
+    places: List[ExternalMapPlace],
+    selected_idx: int = 0,
+    batch_id: Optional[str] = None,
+) -> InlineKeyboardMarkup:
+    """Клавиатура под карточкой Яндекс Карт / 2ГИС с кнопкой открытия и переключением филиалов."""
+    place = places[selected_idx]
+    open_text = "🟡 Открыть в Яндекс Картах ↗️" if place.platform == "yandex" else "🟢 Открыть в 2ГИС ↗️"
+    rows: List[List[InlineKeyboardButton]] = [
+        [InlineKeyboardButton(text=open_text, url=place.card_url)]
+    ]
+
+    if len(places) > 1 and batch_id:
+        for i, p in enumerate(places[:4]):
+            if i == selected_idx:
+                continue
+            short_addr = (p.address or f"Филиал {i + 1}").split(",")[0].strip()
+            btn_label = f"📍 {p.name[:16]} ({short_addr[:18]})" if short_addr else f"🔄 Вариант #{i + 1}: {p.name[:22]}"
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=btn_label,
+                        callback_data=f"extmap:{batch_id}:{i}",
+                    )
+                ]
+            )
+
+    rows.append(
+        [
+            InlineKeyboardButton(text="⬅️ В главное меню", callback_data="mode:main"),
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def process_external_map_search(message: Message, platform: str, biz_query: str):
+    """Мгновенно ищет бизнес в Яндекс Картах или 2ГИС и отправляет карточку с NFC-ссылками."""
+    logger.info("Поиск в %s для запроса: '%s'", platform, biz_query)
+    async with ChatActionSender.typing(bot=message.bot, chat_id=message.chat.id):
+        try:
+            places = (
+                await search_yandex_places(biz_query, max_results=4)
+                if platform == "yandex"
+                else await search_2gis_places(biz_query, max_results=4)
+            )
+            if not places:
+                if platform == "yandex":
+                    fallback_url = f"https://yandex.uz/maps/10335/tashkent/search/{urllib.parse.quote(biz_query)}/"
+                    btn_text = f"🟡 Найти «{biz_query[:22]}» в Яндекс Картах"
+                    platform_title = "Яндекс Картах"
+                else:
+                    fallback_url = f"https://2gis.uz/tashkent/search/{urllib.parse.quote(biz_query)}"
+                    btn_text = f"🟢 Найти «{biz_query[:22]}» в 2ГИС"
+                    platform_title = "2ГИС"
+                kb = InlineKeyboardMarkup(
+                    inline_keyboard=[[InlineKeyboardButton(text=btn_text, url=fallback_url)]]
+                )
+                await message.reply(
+                    f"🔍 <b>По запросу «{html.escape(biz_query)}» в {platform_title} ничего не найдено</b>\n\n"
+                    "Попробуйте уточнить название или улицу (например: <code>Kamolon Osh Зульфияханум</code>), "
+                    "или откройте поиск кнопкой ниже:",
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=kb,
+                )
+                return
+
+            batch_id = uuid.uuid4().hex[:8]
+            extmap_cache[batch_id] = places
+            if len(extmap_cache) > 400:
+                oldest_k = next(iter(extmap_cache))
+                del extmap_cache[oldest_k]
+
+            card_html = format_external_map_card(places[0], searched_query=biz_query)
+            kb = make_external_map_card_keyboard(places, selected_idx=0, batch_id=batch_id)
+            await message.reply(
+                card_html,
+                parse_mode=ParseMode.HTML,
+                reply_markup=kb,
+                disable_web_page_preview=True,
+            )
+        except Exception as e:
+            logger.exception("Ошибка поиска в %s для '%s': %s", platform, biz_query, e)
+            await message.reply(
+                f"⚠️ <b>Ошибка при поиске:</b>\n<code>{html.escape(str(e))}</code>",
+                parse_mode=ParseMode.HTML,
+            )
+
+
+async def process_external_map_url(message: Message, platform: str, raw_url: str):
+    """Разбирает прямую ссылку Яндекс Карт или 2ГИС и отправляет карточку с NFC-ссылками."""
+    async with ChatActionSender.typing(bot=message.bot, chat_id=message.chat.id):
+        place = (
+            await resolve_direct_yandex_url(raw_url)
+            if platform == "yandex"
+            else await resolve_direct_2gis_url(raw_url)
+        )
+        if not place:
+            await message.reply(
+                "⚠️ <b>Не удалось распознать карточку организации по этой ссылке.</b>\n"
+                "Отправьте название заведения с припиской <code>яндекс</code> или <code>2гис</code>.",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        card_html = format_external_map_card(place)
+        kb = make_external_map_card_keyboard([place], selected_idx=0)
+        await message.reply(
+            card_html,
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+            disable_web_page_preview=True,
+        )
+
+
+@router.callback_query(F.data.startswith("extmap:"))
+async def handle_extmap_switch_callback(callback: CallbackQuery):
+    """Переключает филиал в карточке Яндекс Карт / 2ГИС."""
+    parts = callback.data.split(":")
+    if len(parts) < 3:
+        await callback.answer()
+        return
+    batch_id = parts[1]
+    try:
+        idx = int(parts[2])
+    except ValueError:
+        idx = 0
+
+    places = extmap_cache.get(batch_id)
+    if not places or idx < 0 or idx >= len(places):
+        await callback.answer("⚠️ Список филиалов устарел. Повторите поиск.", show_alert=True)
+        return
+
+    card_html = format_external_map_card(places[idx])
+    kb = make_external_map_card_keyboard(places, selected_idx=idx, batch_id=batch_id)
+    try:
+        await callback.message.edit_text(
+            card_html,
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+            disable_web_page_preview=True,
+        )
+    except Exception:
+        pass
+    await callback.answer(f"📍 Выбран: {places[idx].name[:24]}")
 
 
 @router.callback_query(F.data.startswith("ig:"))
@@ -2957,7 +3214,21 @@ async def handle_text_message(message: Message):
         await handle_cmd_c1_route(message)
         return
 
-    # 1. Если пользователь написал название бизнеса с припиской 'insta' / 'инста'
+    # 1. Приписка Яндекс / Yandex / Tandex (работает из ЛЮБОГО режима!)
+    if not url_match:
+        yandex_biz_query = extract_yandex_search_query(text)
+        if yandex_biz_query:
+            await process_external_map_search(message, "yandex", yandex_biz_query)
+            return
+
+    # 2. Приписка 2ГИС / 2gis (работает из ЛЮБОГО режима!)
+    if not url_match:
+        twogis_biz_query = extract_2gis_search_query(text)
+        if twogis_biz_query:
+            await process_external_map_search(message, "2gis", twogis_biz_query)
+            return
+
+    # 3. Если пользователь написал название бизнеса с припиской 'insta' / 'инста'
     #    (например: 'Kamolon Osh insta', 'Камолон Ош инста', 'Roni инста') —
     #    мгновенно находим Instagram этого бизнеса и выдаём готовую Instagram NFC карту!
     if not url_match:
@@ -2966,12 +3237,23 @@ async def handle_text_message(message: Message):
             await process_business_instagram_search(message, insta_biz_query)
             return
 
-    # 2. Если это прямой Instagram-аккаунт (@username, ссылка instagram.com или одиночный ник)
+    # 4. Прямые ссылки на Яндекс Карты или 2ГИС
+    if not url_match:
+        ya_url_match = YANDEX_ANY_URL_REGEX.search(text)
+        if ya_url_match:
+            await process_external_map_url(message, "yandex", ya_url_match.group(0))
+            return
+        dg_url_match = TWOGIS_ANY_URL_REGEX.search(text)
+        if dg_url_match:
+            await process_external_map_url(message, "2gis", dg_url_match.group(0))
+            return
+
+    # 5. Если это прямой Instagram-аккаунт (@username, ссылка instagram.com или одиночный ник)
     if not url_match and is_instagram_input(text, mode_hint=current_mode):
         await process_instagram_request(message, text)
         return
 
-    # 3. Если пользователь открыл «🎯 Парсер высоких шансов продаж» и написал локацию в чат
+    # 6. Если пользователь открыл «🎯 Парсер высоких шансов продаж» и написал локацию в чат
     pending_hc = user_hc_pending_mode.get(user_id)
     if not url_match and pending_hc:
         if pending_hc in ("google", "insta"):
@@ -3008,6 +3290,11 @@ async def handle_text_message(message: Message):
                 reply_markup=kb,
             )
             return
+
+    # 7. Если включён режим «🟡 Яндекс Карты NFC» или «🟢 2ГИС NFC» — ищем любой текст сразу там!
+    if not url_match and current_mode in ("yandex", "2gis"):
+        await process_external_map_search(message, current_mode, text)
+        return
 
     async with ChatActionSender.typing(bot=message.bot, chat_id=message.chat.id):
         try:
