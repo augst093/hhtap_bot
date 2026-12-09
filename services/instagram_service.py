@@ -43,6 +43,9 @@ RESERVED_IG_PATHS = {
     "directory",
     "tags",
     "locations",
+    "appstore",
+    "googleplay",
+    "playmarket",
 }
 
 # Валидный username в Instagram: от 1 до 30 символов (буквы латиницы, цифры, точка, нижнее подчеркивание)
