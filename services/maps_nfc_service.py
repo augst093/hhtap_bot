@@ -426,11 +426,53 @@ async def search_yandex_places(query: str, max_results: int = 5) -> List[Externa
     return await _search_yandex_via_yahoo(clean_q, max_results=max_results)
 
 
+async def _search_2gis_via_ddg(query: str, max_results: int = 5) -> List[ExternalMapPlace]:
+    """Быстрый резервный поиск фирм 2ГИС через DuckDuckGo HTML (работает с VPS IP за ~0.5с)."""
+    clean_q = _sanitize_map_query(query)
+    places: List[ExternalMapPlace] = []
+    seen_ids: set[str] = set()
+    async with httpx.AsyncClient(headers=DESKTOP_BROWSER_HEADERS, follow_redirects=True, timeout=6.0) as c:
+        try:
+            url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(f"2gis.uz/tashkent/firm {clean_q}")
+            r = await c.get(url)
+            if r.status_code != 200:
+                return []
+            unq = urllib.parse.unquote(r.text)
+            # Сопоставляем блоки результатов DDG
+            for m in re.finditer(
+                r'<a[^>]+class="result__a"[^>]+href="[^"]*?2gis\.uz/([a-z0-9_-]+)/firm/(\d+)[^"]*"[^>]*>(.*?)</a>',
+                unq,
+                re.S,
+            ):
+                city, firm_id, title_html = m.group(1), m.group(2), m.group(3)
+                if firm_id in seen_ids:
+                    continue
+                seen_ids.add(firm_id)
+                raw_title = html.unescape(re.sub(r"<[^>]+>", "", title_html)).strip()
+                clean_name = raw_title.split(",")[0].split("—")[0].strip() or clean_q
+                places.append(build_2gis_place(firm_id=firm_id, name=clean_name, city=city))
+                if len(places) >= max_results:
+                    return places
+
+            # Фоллбэк, если href не совпал с result__a, но firm_id есть в тексте страницы
+            if not places:
+                for fid in dict.fromkeys(re.findall(r"2gis\.uz/tashkent/firm/(\d+)", unq)):
+                    if fid in seen_ids:
+                        continue
+                    seen_ids.add(fid)
+                    places.append(build_2gis_place(firm_id=fid, name=clean_q))
+                    if len(places) >= max_results:
+                        break
+        except Exception:
+            pass
+    return places
+
+
 async def _search_2gis_via_yahoo(query: str, max_results: int = 5) -> List[ExternalMapPlace]:
-    """Резервный поиск фирм 2ГИС через Yahoo (на случай блокировки VPS IP)."""
+    """Резервный поиск фирм 2ГИС через Yahoo."""
     clean_q = _sanitize_map_query(query)
     firm_ids: List[str] = []
-    async with httpx.AsyncClient(headers=DESKTOP_BROWSER_HEADERS, follow_redirects=True, timeout=7.0) as c:
+    async with httpx.AsyncClient(headers=DESKTOP_BROWSER_HEADERS, follow_redirects=True, timeout=6.0) as c:
         try:
             p_q = urllib.parse.quote(f"site:2gis.uz/tashkent/firm {clean_q}")
             r = await c.get(f"https://search.yahoo.com/search?p={p_q}")
@@ -443,33 +485,30 @@ async def _search_2gis_via_yahoo(query: str, max_results: int = 5) -> List[Exter
     if not firm_ids:
         return []
 
-    places: List[ExternalMapPlace] = []
-    for fid in firm_ids:
-        p = await resolve_direct_2gis_url(f"https://2gis.uz/tashkent/firm/{fid}")
-        if p:
-            places.append(p)
-    return places
+    return [build_2gis_place(firm_id=fid, name=clean_q) for fid in firm_ids]
 
 
 async def search_2gis_places(query: str, max_results: int = 5) -> List[ExternalMapPlace]:
     """
     Ищет заведения в 2ГИС через SSR-выдачу 2gis.uz/tashkent/search/{query}
-    (с резервным User-Agent и фоллбэком на Yahoo Search для VPS IP).
+    (с быстрым connect-таймаутом и резервом через DuckDuckGo/Yahoo для VPS IP).
     """
     clean_q = _sanitize_map_query(query)
     url = f"https://2gis.uz/tashkent/search/{urllib.parse.quote(clean_q)}"
+    fast_timeout = httpx.Timeout(6.0, connect=2.5)
 
     for ua_headers in (TELEGRAM_BOT_HEADERS, {"User-Agent": "WhatsApp/2.23.20.0", "Accept-Language": "ru-RU,ru;q=0.9"}):
         async with httpx.AsyncClient(
             headers=ua_headers,
             follow_redirects=True,
-            timeout=8.0,
+            timeout=fast_timeout,
         ) as client:
             try:
                 r = await client.get(url)
             except Exception as e:
                 logger.warning("Ошибка 2GIS для '%s': %s", clean_q, e)
-                continue
+                # Если сам 2gis.uz не отвечает по сети с VPS — не ждём второй UA, сразу идём в DDG/Yahoo!
+                break
             if r.status_code != 200:
                 logger.warning("2GIS вернул статус %s для '%s'", r.status_code, clean_q)
                 continue
@@ -549,6 +588,9 @@ async def search_2gis_places(query: str, max_results: int = 5) -> List[ExternalM
             if results:
                 return results
 
+    ddg_places = await _search_2gis_via_ddg(clean_q, max_results=max_results)
+    if ddg_places:
+        return ddg_places
     return await _search_2gis_via_yahoo(clean_q, max_results=max_results)
 
 
