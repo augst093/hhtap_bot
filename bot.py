@@ -2226,23 +2226,45 @@ async def process_external_map_search(message: Message, platform: str, biz_query
                 else await search_2gis_places(biz_query, max_results=4)
             )
             if not places:
+                # Резервный поиск точного названия/адреса через Google Maps, чтобы выдать готовую ссылку даже при блоке VPS IP
+                resolved_name = biz_query
+                resolved_addr = ""
+                try:
+                    g_places = await resolve_search_text(query=biz_query, max_results=1)
+                    if g_places:
+                        resolved_name = g_places[0].name or biz_query
+                        resolved_addr = g_places[0].address or ""
+                except Exception:
+                    pass
+
+                clean_search_q = resolved_name.split("|")[0].split("—")[0].strip()
                 if platform == "yandex":
-                    fallback_url = f"https://yandex.uz/maps/10335/tashkent/search/{urllib.parse.quote(biz_query)}/"
-                    btn_text = f"🟡 Найти «{biz_query[:22]}» в Яндекс Картах"
-                    platform_title = "Яндекс Картах"
+                    fallback_url = f"https://yandex.uz/maps/10335/tashkent/search/{urllib.parse.quote(clean_search_q)}/"
+                    btn_text = f"🟡 Открыть «{clean_search_q[:22]}» в Яндекс Картах ↗️"
+                    badge = "🟡 <b>Яндекс Карты NFC</b>"
+                    hint = "Откройте карточку кнопкой ниже ➔ «Поделиться» и скиньте ссылку сюда для прямой ссылки на отзывы."
                 else:
-                    fallback_url = f"https://2gis.uz/tashkent/search/{urllib.parse.quote(biz_query)}"
-                    btn_text = f"🟢 Найти «{biz_query[:22]}» в 2ГИС"
-                    platform_title = "2ГИС"
+                    fallback_url = f"https://2gis.uz/tashkent/search/{urllib.parse.quote(clean_search_q)}"
+                    btn_text = f"🟢 Открыть «{clean_search_q[:22]}» в 2ГИС ↗️"
+                    badge = "🟢 <b>2ГИС NFC</b>"
+                    hint = "Откройте карточку кнопкой ниже ➔ «Поделиться» и скиньте ссылку сюда, если нужна прямая ссылка именно на вкладку отзывов."
+
+                addr_line = f"📍 <i>{html.escape(resolved_addr)}</i>\n" if resolved_addr else ""
                 kb = InlineKeyboardMarkup(
-                    inline_keyboard=[[InlineKeyboardButton(text=btn_text, url=fallback_url)]]
+                    inline_keyboard=[
+                        [InlineKeyboardButton(text=btn_text, url=fallback_url)],
+                        [InlineKeyboardButton(text="⬅️ В главное меню", callback_data="mode:main")],
+                    ]
                 )
                 await message.reply(
-                    f"🔍 <b>По запросу «{html.escape(biz_query)}» в {platform_title} ничего не найдено</b>\n\n"
-                    "Попробуйте уточнить название или улицу (например: <code>Kamolon Osh Зульфияханум</code>), "
-                    "или откройте поиск кнопкой ниже:",
+                    f"{badge}: <b>{html.escape(clean_search_q)}</b>\n"
+                    f"{addr_line}\n"
+                    f"🔗 <b>Ссылка для NFC Tools (поиск в приложении):</b>\n"
+                    f"<code>{html.escape(fallback_url)}</code>\n\n"
+                    f"💡 <i>{hint}</i>",
                     parse_mode=ParseMode.HTML,
                     reply_markup=kb,
+                    disable_web_page_preview=True,
                 )
                 return
 
