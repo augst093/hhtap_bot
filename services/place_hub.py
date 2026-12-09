@@ -182,14 +182,14 @@ def format_hub_summary(hub: PlaceHub) -> str:
 
 
 def make_hub_main_keyboard(hub: PlaceHub) -> InlineKeyboardMarkup:
-    """4 главные цветные кнопки выбора платформы: Гугл, Инстаграм, Яндекс, 2ГИС + кнопка CRM/ИИ."""
+    """4 главные цветные кнопки выбора платформы: Гугл (синий), Инста (стандарт/фиолет. акцент), Яндекс (красный), 2ГИС (зелёный)."""
     rows: List[List[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(text="⭐️ Гугл", callback_data=f"hub:google:{hub.hub_id}:reviews", style="primary"),
-            InlineKeyboardButton(text="📸 Инстаграм", callback_data=f"hub:insta:{hub.hub_id}:main", style="danger"),
+            InlineKeyboardButton(text="🟣 Инстаграм", callback_data=f"hub:insta:{hub.hub_id}:main"),
         ],
         [
-            InlineKeyboardButton(text="🟡 Яндекс", callback_data=f"hub:yandex:{hub.hub_id}:reviews"),
+            InlineKeyboardButton(text="🔴 Яндекс", callback_data=f"hub:yandex:{hub.hub_id}:reviews", style="danger"),
             InlineKeyboardButton(text="🟢 2ГИС", callback_data=f"hub:2gis:{hub.hub_id}:reviews", style="success"),
         ],
     ]
@@ -382,9 +382,8 @@ def make_hub_platform_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=f"🔍 Проверить @{top_u} в Instagram ↗️",
+                    text=f"🟣 Проверить @{top_u} в Instagram ↗️",
                     url=f"https://www.instagram.com/{top_u}/",
-                    style="danger",
                 )
             ]
         )
@@ -393,9 +392,9 @@ def make_hub_platform_keyboard(
     if platform != "google":
         other_btns.append(InlineKeyboardButton(text="⭐️ Гугл", callback_data=f"hub:google:{hub.hub_id}:reviews", style="primary"))
     if platform != "insta":
-        other_btns.append(InlineKeyboardButton(text="📸 Инстаграм", callback_data=f"hub:insta:{hub.hub_id}:main", style="danger"))
+        other_btns.append(InlineKeyboardButton(text="🟣 Инстаграм", callback_data=f"hub:insta:{hub.hub_id}:main"))
     if platform != "yandex":
-        other_btns.append(InlineKeyboardButton(text="🟡 Яндекс", callback_data=f"hub:yandex:{hub.hub_id}:reviews"))
+        other_btns.append(InlineKeyboardButton(text="🔴 Яндекс", callback_data=f"hub:yandex:{hub.hub_id}:reviews", style="danger"))
     if platform != "2gis":
         other_btns.append(InlineKeyboardButton(text="🟢 2ГИС", callback_data=f"hub:2gis:{hub.hub_id}:reviews", style="success"))
     if other_btns:

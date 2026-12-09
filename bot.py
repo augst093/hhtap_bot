@@ -256,10 +256,10 @@ def make_main_reply_keyboard() -> ReplyKeyboardMarkup:
             ],
             [
                 KeyboardButton(text=BTN_MODE_GOOGLE, style="primary"),
-                KeyboardButton(text=BTN_MODE_INSTA, style="danger"),
+                KeyboardButton(text=BTN_MODE_INSTA),
             ],
             [
-                KeyboardButton(text=BTN_MODE_YANDEX),
+                KeyboardButton(text=BTN_MODE_YANDEX, style="danger"),
                 KeyboardButton(text=BTN_MODE_2GIS, style="success"),
             ],
             [
@@ -296,15 +296,15 @@ def make_start_mode_inline_keyboard() -> InlineKeyboardMarkup:
                     style="primary",
                 ),
                 InlineKeyboardButton(
-                    text="📸 Instagram NFC",
+                    text="🟣 Instagram NFC",
                     callback_data="mode:insta",
-                    style="danger",
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    text="🟡 Яндекс Карты NFC",
+                    text="🔴 Яндекс Карты NFC",
                     callback_data="mode:yandex",
+                    style="danger",
                 ),
                 InlineKeyboardButton(
                     text="🟢 2ГИС NFC",
