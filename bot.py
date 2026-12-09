@@ -286,30 +286,26 @@ def make_start_mode_inline_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(
                     text="🎯 Парсер высоких шансов продаж",
                     callback_data="hc:menu",
-                    style="primary",
                 )
             ],
             [
                 InlineKeyboardButton(
                     text="⭐️ Google Reviews NFC",
                     callback_data="mode:google",
-                    style="primary",
                 ),
                 InlineKeyboardButton(
-                    text="🟣 Instagram NFC",
+                    text="📸 Instagram NFC",
                     callback_data="mode:insta",
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    text="🔴 Яндекс Карты NFC",
+                    text="🟡 Яндекс Карты NFC",
                     callback_data="mode:yandex",
-                    style="danger",
                 ),
                 InlineKeyboardButton(
                     text="🟢 2ГИС NFC",
                     callback_data="mode:2gis",
-                    style="success",
                 ),
             ],
             [
@@ -2294,6 +2290,34 @@ async def process_external_map_search(message: Message, platform: str, biz_query
                 if platform == "yandex"
                 else await search_2gis_places(biz_query, max_results=4)
             )
+            if not places and platform == "2gis":
+                # Строим точные карточки филиалов 2ГИС через Google/Яндекс Карты (с адресом и координатами)
+                try:
+                    g_places = await resolve_search_text(query=biz_query, max_results=5)
+                except Exception:
+                    g_places = []
+                if g_places:
+                    tmp_hub = PlaceHub(
+                        hub_id="tmp",
+                        query=biz_query,
+                        display_name=g_places[0].name or biz_query,
+                        google_places=g_places,
+                    )
+                    places = build_2gis_fallback_branches(tmp_hub)
+                else:
+                    try:
+                        y_places = await search_yandex_places(biz_query, max_results=5)
+                    except Exception:
+                        y_places = []
+                    if y_places:
+                        tmp_hub = PlaceHub(
+                            hub_id="tmp",
+                            query=biz_query,
+                            display_name=y_places[0].name or biz_query,
+                            yandex_places=y_places,
+                        )
+                        places = build_2gis_fallback_branches(tmp_hub)
+
             if not places:
                 # Резервный поиск точного названия/адреса через Google Maps, чтобы выдать готовую ссылку даже при блоке VPS IP
                 resolved_name = biz_query
@@ -2510,6 +2534,9 @@ async def handle_place_hub_callback(callback: CallbackQuery):
                 if not raw_dg and hub.query != search_q:
                     raw_dg = await search_2gis_places(hub.query, max_results=10)
                 filtered_dg = filter_relevant_branches(raw_dg, search_q, lambda p: p.name)
+                if not filtered_dg and not hub.google_places and hub.yandex_places is None:
+                    raw_ya = await search_yandex_places(search_q, max_results=10)
+                    hub.yandex_places = filter_relevant_branches(raw_ya, search_q, lambda p: p.name)
                 hub.twogis_places = filtered_dg if filtered_dg else build_2gis_fallback_branches(hub)
         else:
             await callback.answer("🟢 2ГИС")

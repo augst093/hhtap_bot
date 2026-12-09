@@ -14,6 +14,7 @@ import asyncio
 import html
 import logging
 import re
+import time
 import urllib.parse
 from dataclasses import dataclass
 from typing import List, Optional
@@ -21,6 +22,9 @@ from typing import List, Optional
 import httpx
 
 logger = logging.getLogger("hhtap_bot.maps_nfc")
+
+# Негативный кэш, если сервер 2gis.uz недоступен с IP VPS (чтобы не терять 2+ сек на каждом запросе)
+_2GIS_DIRECT_BLOCKED_UNTIL: float = 0.0
 
 MOBILE_SAFARI_HEADERS = {
     "User-Agent": (
@@ -491,11 +495,15 @@ async def _search_2gis_via_yahoo(query: str, max_results: int = 5) -> List[Exter
 async def search_2gis_places(query: str, max_results: int = 5) -> List[ExternalMapPlace]:
     """
     Ищет заведения в 2ГИС через SSR-выдачу 2gis.uz/tashkent/search/{query}
-    (с быстрым connect-таймаутом и резервом через DuckDuckGo/Yahoo для VPS IP).
+    (с быстрым connect-таймаутом и негативным кэшем при блокировке VPS IP).
     """
+    global _2GIS_DIRECT_BLOCKED_UNTIL
     clean_q = _sanitize_map_query(query)
+    if time.time() < _2GIS_DIRECT_BLOCKED_UNTIL:
+        return []
+
     url = f"https://2gis.uz/tashkent/search/{urllib.parse.quote(clean_q)}"
-    fast_timeout = httpx.Timeout(5.0, connect=1.5)
+    fast_timeout = httpx.Timeout(4.0, connect=1.3)
 
     for ua_headers in (TELEGRAM_BOT_HEADERS, {"User-Agent": "WhatsApp/2.23.20.0", "Accept-Language": "ru-RU,ru;q=0.9"}):
         async with httpx.AsyncClient(
@@ -507,8 +515,8 @@ async def search_2gis_places(query: str, max_results: int = 5) -> List[ExternalM
                 r = await client.get(url)
             except Exception as e:
                 logger.warning("Ошибка 2GIS для '%s': %s", clean_q, e)
-                # Если сам 2gis.uz не отвечает по сети с VPS — не ждём второй UA, сразу идём в DDG/Yahoo!
-                break
+                _2GIS_DIRECT_BLOCKED_UNTIL = time.time() + 600.0
+                return []
             if r.status_code != 200:
                 logger.warning("2GIS вернул статус %s для '%s'", r.status_code, clean_q)
                 continue
@@ -630,24 +638,29 @@ async def resolve_direct_2gis_url(raw_url: str) -> Optional[ExternalMapPlace]:
     rating: Optional[float] = None
     reviews_count: Optional[int] = None
 
-    try:
-        async with httpx.AsyncClient(headers=TELEGRAM_BOT_HEADERS, follow_redirects=True, timeout=5.0) as c:
-            r = await c.get(f"https://2gis.uz/{city}/firm/{firm_id}")
-            if r.status_code == 200:
-                og_t = re.search(r'property="og:title"\s+content="([^"]+)"', r.text)
-                if og_t:
-                    name = html.unescape(og_t.group(1)).split(",")[0].strip()
-                og_d = re.search(r'property="og:description"\s+content="([^"]+)"', r.text)
-                if og_d:
-                    desc = html.unescape(og_d.group(1))
-                    rm = re.search(r"Оценка\s+(\d[.,]\d)", desc)
-                    if rm:
-                        rating = float(rm.group(1).replace(",", "."))
-                    revm = re.search(r"(\d+)\s+отзыв", desc)
-                    if revm:
-                        reviews_count = int(revm.group(1))
-    except Exception:
-        pass
+    if time.time() >= _2GIS_DIRECT_BLOCKED_UNTIL:
+        try:
+            async with httpx.AsyncClient(
+                headers=TELEGRAM_BOT_HEADERS,
+                follow_redirects=True,
+                timeout=httpx.Timeout(4.0, connect=1.3),
+            ) as c:
+                r = await c.get(f"https://2gis.uz/{city}/firm/{firm_id}")
+                if r.status_code == 200:
+                    og_t = re.search(r'property="og:title"\s+content="([^"]+)"', r.text)
+                    if og_t:
+                        name = html.unescape(og_t.group(1)).split(",")[0].strip()
+                    og_d = re.search(r'property="og:description"\s+content="([^"]+)"', r.text)
+                    if og_d:
+                        desc = html.unescape(og_d.group(1))
+                        rm = re.search(r"Оценка\s+(\d[.,]\d)", desc)
+                        if rm:
+                            rating = float(rm.group(1).replace(",", "."))
+                        revm = re.search(r"(\d+)\s+отзыв", desc)
+                        if revm:
+                            reviews_count = int(revm.group(1))
+        except Exception:
+            pass
 
     return build_2gis_place(
         firm_id=firm_id,

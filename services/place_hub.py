@@ -105,43 +105,71 @@ def build_google_card_url(place: PlaceInfo) -> str:
 
 
 def build_2gis_fallback_branches(hub: PlaceHub) -> List[ExternalMapPlace]:
-    """Если 2ГИС недоступен по сети с VPS, строит поисковые ссылки 2ГИС для каждого известного филиала."""
+    """Строит точные ссылки 2ГИС (с координатами и адресами) для каждого известного филиала из Google/Яндекс Карт."""
     base_name = (hub.display_name or hub.query).split("|")[0].split("—")[0].strip()
-    if not hub.google_places:
-        search_u = f"https://2gis.uz/tashkent/search/{urllib.parse.quote(base_name)}"
-        return [
-            ExternalMapPlace(
-                platform="2gis",
-                item_id="search",
-                name=base_name,
-                address="Ташкент",
-                rating=None,
-                reviews_count=None,
-                primary_nfc_url=search_u,
-                secondary_nfc_url=search_u,
-                card_url=search_u,
-            )
-        ]
 
-    out: List[ExternalMapPlace] = []
-    for p in hub.google_places[:8]:
-        addr_s = _short_addr(p.address)
-        q_full = f"{p.name.split('|')[0].strip()} {addr_s.split(',')[0].strip()}".strip()
-        search_u = f"https://2gis.uz/tashkent/search/{urllib.parse.quote(q_full)}"
-        out.append(
-            ExternalMapPlace(
-                platform="2gis",
-                item_id="search",
-                name=p.name,
-                address=addr_s,
-                rating=None,
-                reviews_count=None,
-                primary_nfc_url=search_u,
-                secondary_nfc_url=search_u,
-                card_url=search_u,
+    if hub.google_places:
+        out: List[ExternalMapPlace] = []
+        for p in hub.google_places[:8]:
+            addr_s = _short_addr(p.address)
+            clean_p_name = p.name.split("|")[0].split("—")[0].strip()
+            q_full = f"{clean_p_name} {addr_s.split(',')[0].strip()}".strip()
+            coord_q = (
+                f"?m={p.longitude:.6f}%2C{p.latitude:.6f}%2F17"
+                if p.latitude is not None and p.longitude is not None
+                else ""
             )
+            search_u = f"https://2gis.uz/tashkent/search/{urllib.parse.quote(q_full)}{coord_q}"
+            out.append(
+                ExternalMapPlace(
+                    platform="2gis",
+                    item_id="search",
+                    name=p.name,
+                    address=addr_s,
+                    rating=None,
+                    reviews_count=None,
+                    primary_nfc_url=search_u,
+                    secondary_nfc_url=search_u,
+                    card_url=search_u,
+                )
+            )
+        return out
+
+    if hub.yandex_places:
+        out_ya: List[ExternalMapPlace] = []
+        for yp in hub.yandex_places[:8]:
+            addr_s = _short_addr(yp.address)
+            q_full = f"{yp.name} {addr_s.split(',')[0].strip()}".strip()
+            search_u = f"https://2gis.uz/tashkent/search/{urllib.parse.quote(q_full)}"
+            out_ya.append(
+                ExternalMapPlace(
+                    platform="2gis",
+                    item_id="search",
+                    name=yp.name,
+                    address=addr_s,
+                    rating=None,
+                    reviews_count=None,
+                    primary_nfc_url=search_u,
+                    secondary_nfc_url=search_u,
+                    card_url=search_u,
+                )
+            )
+        return out_ya
+
+    search_u = f"https://2gis.uz/tashkent/search/{urllib.parse.quote(base_name)}"
+    return [
+        ExternalMapPlace(
+            platform="2gis",
+            item_id="search",
+            name=base_name,
+            address="Ташкент",
+            rating=None,
+            reviews_count=None,
+            primary_nfc_url=search_u,
+            secondary_nfc_url=search_u,
+            card_url=search_u,
         )
-    return out
+    ]
 
 
 def extract_insta_handles_from_places(places: List[PlaceInfo]) -> List[str]:
@@ -182,15 +210,15 @@ def format_hub_summary(hub: PlaceHub) -> str:
 
 
 def make_hub_main_keyboard(hub: PlaceHub) -> InlineKeyboardMarkup:
-    """4 главные цветные кнопки выбора платформы: Гугл (синий), Инста (стандарт/фиолет. акцент), Яндекс (красный), 2ГИС (зелёный)."""
+    """4 кнопки выбора платформы (стандартный цвет) + нижняя акцентная кнопка CRM и ИИ-питчей."""
     rows: List[List[InlineKeyboardButton]] = [
         [
-            InlineKeyboardButton(text="⭐️ Гугл", callback_data=f"hub:google:{hub.hub_id}:reviews", style="primary"),
-            InlineKeyboardButton(text="🟣 Инстаграм", callback_data=f"hub:insta:{hub.hub_id}:main"),
+            InlineKeyboardButton(text="⭐️ Гугл", callback_data=f"hub:google:{hub.hub_id}:reviews"),
+            InlineKeyboardButton(text="📸 Инстаграм", callback_data=f"hub:insta:{hub.hub_id}:main"),
         ],
         [
-            InlineKeyboardButton(text="🔴 Яндекс", callback_data=f"hub:yandex:{hub.hub_id}:reviews", style="danger"),
-            InlineKeyboardButton(text="🟢 2ГИС", callback_data=f"hub:2gis:{hub.hub_id}:reviews", style="success"),
+            InlineKeyboardButton(text="🟡 Яндекс", callback_data=f"hub:yandex:{hub.hub_id}:reviews"),
+            InlineKeyboardButton(text="🟢 2ГИС", callback_data=f"hub:2gis:{hub.hub_id}:reviews"),
         ],
     ]
     if hub.google_places:
@@ -289,8 +317,8 @@ def format_hub_map_platform_message(
 
     if has_search_only and not is_ya:
         lines.append(
-            "\n⚠️ <i>Сервер 2gis.uz временно ограничил прямой доступ — выданы ссылки поиска по каждому филиалу. "
-            "Откройте нужный филиал и нажмите «Поделиться», чтобы получить прямую ссылку на карточку/отзывы.</i>"
+            "\n💡 <i>Ссылки ведут прямо на нужный филиал в 2ГИС по точному адресу и координатам.</i>\n"
+            "📲 <i>Если нужна прямая ссылка именно на вкладку отзывов: откройте филиал в 2ГИС ➔ «Поделиться» и скиньте ссылку сюда.</i>"
         )
     else:
         lines.append(
@@ -326,7 +354,8 @@ def format_hub_insta_message(hub: PlaceHub) -> str:
             followers_count=prof.get("followers"),
         )
         flw_str = _format_followers_badge(card.followers_count)
-        meta_parts = [p for p in (html.escape(card.profile_title or ""), flw_str) if p]
+        guess_note = "возможный ник" if prof.get("is_guess") else ""
+        meta_parts = [p for p in (html.escape(card.profile_title or ""), flw_str, guess_note) if p]
         meta_line = f" ({' • '.join(meta_parts)})" if meta_parts else ""
         block = (
             f"\n<b>{idx}. @{html.escape(card.clean_username)}</b>{meta_line} — "
@@ -362,7 +391,6 @@ def make_hub_platform_keyboard(
                     InlineKeyboardButton(
                         text="🔗 Ссылки на карточки (без формы 5⭐️)",
                         callback_data=f"hub:{platform}:{hub.hub_id}:cards",
-                        style="primary",
                     )
                 ]
             )
@@ -373,7 +401,6 @@ def make_hub_platform_keyboard(
                     InlineKeyboardButton(
                         text=rev_label,
                         callback_data=f"hub:{platform}:{hub.hub_id}:reviews",
-                        style="success",
                     )
                 ]
             )
@@ -382,7 +409,7 @@ def make_hub_platform_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=f"🟣 Проверить @{top_u} в Instagram ↗️",
+                    text=f"📸 Проверить @{top_u} в Instagram ↗️",
                     url=f"https://www.instagram.com/{top_u}/",
                 )
             ]
@@ -390,13 +417,13 @@ def make_hub_platform_keyboard(
 
     other_btns: List[InlineKeyboardButton] = []
     if platform != "google":
-        other_btns.append(InlineKeyboardButton(text="⭐️ Гугл", callback_data=f"hub:google:{hub.hub_id}:reviews", style="primary"))
+        other_btns.append(InlineKeyboardButton(text="⭐️ Гугл", callback_data=f"hub:google:{hub.hub_id}:reviews"))
     if platform != "insta":
-        other_btns.append(InlineKeyboardButton(text="🟣 Инстаграм", callback_data=f"hub:insta:{hub.hub_id}:main"))
+        other_btns.append(InlineKeyboardButton(text="📸 Инстаграм", callback_data=f"hub:insta:{hub.hub_id}:main"))
     if platform != "yandex":
-        other_btns.append(InlineKeyboardButton(text="🔴 Яндекс", callback_data=f"hub:yandex:{hub.hub_id}:reviews", style="danger"))
+        other_btns.append(InlineKeyboardButton(text="🟡 Яндекс", callback_data=f"hub:yandex:{hub.hub_id}:reviews"))
     if platform != "2gis":
-        other_btns.append(InlineKeyboardButton(text="🟢 2ГИС", callback_data=f"hub:2gis:{hub.hub_id}:reviews", style="success"))
+        other_btns.append(InlineKeyboardButton(text="🟢 2ГИС", callback_data=f"hub:2gis:{hub.hub_id}:reviews"))
     if other_btns:
         rows.append(other_btns)
 

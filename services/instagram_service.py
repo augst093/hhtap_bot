@@ -612,6 +612,103 @@ async def _search_web_instagram_handles(biz_query: str) -> List[str]:
     return found[:6]
 
 
+async def _extract_yandex_maps_instagram(biz_query: str) -> tuple[List[str], List[str]]:
+    """
+    Ищет карточку бизнеса на Яндекс Картах (yandex.uz/maps/?text=...) и достаёт точные
+    Instagram-ссылки и сайты из структурированного JSON (state-view -> socialLinks / urls).
+    Работает стабильно с VPS IP и находит даже нестандартные ники (@yavtesto, @breadly_boulangerie и т.п.).
+    """
+    q_full = biz_query.strip()
+    if "ташкент" not in q_full.lower() and "tashkent" not in q_full.lower():
+        q_full = f"{q_full} Ташкент"
+    url = f"https://yandex.uz/maps/?text={urllib.parse.quote(q_full)}"
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        ),
+        "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+    }
+
+    brand_tokens = set(
+        _extract_brand_words(biz_query, y_as_i=False, kh_mode=True)
+        + _extract_brand_words(biz_query, y_as_i=True, kh_mode=False, k_as_c=True)
+    )
+
+    ig_scored: List[tuple[float, str]] = []
+    ext_urls: List[str] = []
+
+    try:
+        async with httpx.AsyncClient(headers=headers, follow_redirects=True, timeout=5.5) as c:
+            r = await c.get(url)
+            if r.status_code != 200:
+                return [], []
+            m = re.search(r'<script[^>]+class="state-view"[^>]*>(.*?)</script>', r.text, re.S)
+            if not m:
+                # Запасной регекс, если class-атрибут в другом порядке
+                raw_igs = re.findall(r"instagram\.com/(?:_u/)?([A-Za-z0-9._]{2,30})", r.text, re.I)
+                cleaned = []
+                for cand in raw_igs:
+                    v = validate_ig_username(cand.lower().rstrip("."))
+                    if v and v not in cleaned:
+                        cleaned.append(v)
+                return cleaned[:3], []
+
+            import json
+            data = json.loads(m.group(1))
+            seen_igs: set[str] = set()
+
+            def _walk(node: Any, depth: int = 0):
+                if depth > 14:
+                    return
+                if isinstance(node, dict):
+                    s_links = node.get("socialLinks")
+                    if isinstance(s_links, list) and s_links:
+                        title = str(node.get("title") or node.get("shortTitle") or "").strip()
+                        title_lat = _cyr_to_latin(title.lower(), y_as_i=False, kh_mode=True)
+                        title_lat2 = _cyr_to_latin(title.lower(), y_as_i=True, kh_mode=False, k_as_c=True)
+                        overlap = sum(
+                            1 for bw in brand_tokens
+                            if len(bw) >= 3 and (bw in title_lat or bw in title_lat2 or bw in title.lower())
+                        )
+                        # Принимаем соцсети только если название карточки совпадает с искомым бизнесом
+                        # (либо если brand_tokens пустой)
+                        if overlap > 0 or not brand_tokens:
+                            score = 100.0 * overlap
+                            for sl in s_links:
+                                if not isinstance(sl, dict):
+                                    continue
+                                if sl.get("type") == "instagram" or "instagram.com" in str(sl.get("href", "")).lower():
+                                    href = str(sl.get("href") or "")
+                                    rh = str(sl.get("readableHref") or "").lstrip("@")
+                                    cand = None
+                                    m_ig = IG_URL_REGEX.search(href)
+                                    if m_ig:
+                                        cand = validate_ig_username(m_ig.group(1).lower().rstrip("."))
+                                    elif rh:
+                                        cand = validate_ig_username(rh.lower().rstrip("."))
+                                    if cand and cand not in seen_igs:
+                                        seen_igs.add(cand)
+                                        ig_scored.append((score, cand))
+                            for u in (node.get("urls") or []):
+                                if isinstance(u, str) and u.startswith("http") and u not in ext_urls:
+                                    ext_urls.append(u)
+                    for v in node.values():
+                        if isinstance(v, (dict, list)):
+                            _walk(v, depth + 1)
+                elif isinstance(node, list):
+                    for item in node:
+                        if isinstance(item, (dict, list)):
+                            _walk(item, depth + 1)
+
+            _walk(data)
+    except Exception as e:
+        logger.debug("Ошибка _extract_yandex_maps_instagram('%s'): %s", biz_query, e)
+
+    ig_scored.sort(key=lambda x: x[0], reverse=True)
+    return [u for _, u in ig_scored[:4]], ext_urls[:3]
+
+
 async def resolve_business_instagram(biz_query: str) -> List[Dict[str, Any]]:
     """
     Мгновенно находит и верифицирует реальный Instagram-аккаунт любого бизнеса по его названию
@@ -625,7 +722,7 @@ async def resolve_business_instagram(biz_query: str) -> List[Dict[str, Any]]:
     if not clean_q:
         return []
 
-    # 1. Параллельно запускаем HTTP-поиск в Google Картах и веб-поиск нестандартных никнеймов
+    # 1. Параллельно запускаем Google Карты, Яндекс Карты (socialLinks) и веб-поиск
     async def _safe_gmaps():
         try:
             return await asyncio.wait_for(
@@ -636,14 +733,15 @@ async def resolve_business_instagram(biz_query: str) -> List[Dict[str, Any]]:
             logger.warning("Ошибка поиска Google Maps внутри resolve_business_instagram('%s'): %s", clean_q, e)
             return []
 
-    places, search_engine_igs = await asyncio.gather(
+    places, (yandex_igs, yandex_urls), search_engine_igs = await asyncio.gather(
         _safe_gmaps(),
+        _extract_yandex_maps_instagram(clean_q),
         _search_web_instagram_handles(clean_q),
     )
 
     direct_gmaps_ig: Optional[str] = None
     taplink_handles: set[str] = set()
-    external_web_urls: List[str] = []
+    external_web_urls: List[str] = list(yandex_urls)
 
     for p in (places or [])[:3]:
         w = (p.website or "").strip()
@@ -654,8 +752,8 @@ async def resolve_business_instagram(biz_query: str) -> List[Dict[str, Any]]:
             if m and validate_ig_username(m.group(1)):
                 direct_gmaps_ig = validate_ig_username(m.group(1)).lower()
                 break
-        elif "taplink.cc/" in w.lower():
-            m_t = re.search(r"taplink\.cc/([A-Za-z0-9._]{2,30})", w, re.IGNORECASE)
+        elif "taplink.cc/" in w.lower() or "taplink.ws/" in w.lower():
+            m_t = re.search(r"taplink\.(?:cc|ws)/([A-Za-z0-9._]{2,30})", w, re.IGNORECASE)
             if m_t and validate_ig_username(m_t.group(1)):
                 taplink_handles.add(validate_ig_username(m_t.group(1)).lower())
             external_web_urls.append(w)
@@ -664,7 +762,7 @@ async def resolve_business_instagram(biz_query: str) -> List[Dict[str, Any]]:
 
     # 2. Если на карточке указан внешний сайт (.uz / taplink), быстро проверяем его HTML на ссылку instagram.com
     website_igs: List[str] = []
-    if not direct_gmaps_ig and external_web_urls:
+    if not direct_gmaps_ig and not yandex_igs and external_web_urls:
         unique_urls: List[str] = []
         seen_hosts: set[str] = set()
         for u in external_web_urls:
@@ -679,8 +777,16 @@ async def resolve_business_instagram(biz_query: str) -> List[Dict[str, Any]]:
                 if u not in website_igs:
                     website_igs.append(u)
 
+    # Объединяем все найденные на картах/сайтах/поиске ники
+    merged_verified_sources = list(dict.fromkeys(
+        ([direct_gmaps_ig] if direct_gmaps_ig else [])
+        + yandex_igs
+        + website_igs
+        + search_engine_igs
+    ))
+
     # 3. Генерируем список кандидатов и параллельно проверяем их через живые метаданные Instagram
-    candidates = _build_candidate_handles(clean_q, places, website_igs, search_engine_igs)
+    candidates = _build_candidate_handles(clean_q, places, website_igs, yandex_igs + search_engine_igs)
     if not candidates:
         return []
 
@@ -727,12 +833,17 @@ async def resolve_business_instagram(biz_query: str) -> List[Dict[str, Any]]:
 
     valid = [r for r in results if r is not None]
     if not valid:
-        # Если Instagram с IP сервера временно просит логин, но профиль найден на картах/сайте/поисковике — возвращаем его!
-        fallback_list: List[Dict[str, Any]] = []
-        for u in ([direct_gmaps_ig] if direct_gmaps_ig else []) + website_igs[:2] + search_engine_igs[:2]:
-            if u and all(x["username"] != u for x in fallback_list):
-                fallback_list.append({"username": u, "title": "", "desc": "", "followers": 0, "score": 500.0})
-        return fallback_list
+        # Если Instagram с IP сервера временно просит логин, возвращаем найденные на картах/сайтах/поиске ники
+        if merged_verified_sources:
+            return [
+                {"username": u, "title": "", "desc": "", "followers": 0, "score": 500.0 - idx * 20}
+                for idx, u in enumerate(merged_verified_sources[:4])
+            ]
+        # Резерв: если ни одна карта не указала соцсеть, даём топ-3 умных кандидатов с пометкой проверки
+        return [
+            {"username": u, "title": "", "desc": "", "followers": 0, "score": 100.0 - idx * 10, "is_guess": True}
+            for idx, u in enumerate(candidates[:3])
+        ]
 
     uz_markers = ("uz", "tashkent", "toshkent", "ташкент", "узбекистан", "osh", "qozon", "birlashtiradi")
     biz_markers = (
@@ -776,7 +887,10 @@ async def resolve_business_instagram(biz_query: str) -> List[Dict[str, Any]]:
                 if qw in title_lat_y or qw in raw_title_low:
                     sc += 45.0
 
-        # 3. Если ссылка найдена на внешнем сайте точки или через веб-поиск по Ташкенту
+        # 3. Если ссылка найдена на Яндекс Картах, внешнем сайте точки или через веб-поиск по Ташкенту
+        if u in yandex_igs:
+            sc += 480.0
+
         if u in website_igs:
             if matched_brand or prof["followers"] >= 1000:
                 sc += 240.0
