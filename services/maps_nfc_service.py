@@ -35,6 +35,14 @@ TELEGRAM_BOT_HEADERS = {
     "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
 }
 
+DESKTOP_BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+}
+
 # Триггерные слова для Яндекс Карт (включая частые опечатки типа tandex / ядекс)
 YANDEX_TRIGGER_WORDS = (
     r"(?:яндекс[\s.\-]*карты|yandex[\s.\-]*maps|я\.?\s*карты|яндекс|ядекс|янд|yandex|tandex|yand)"
@@ -199,240 +207,349 @@ def _with_tashkent(query: str) -> str:
     return f"{query} Ташкент"
 
 
+def _sanitize_map_query(query: str) -> str:
+    cleaned = re.sub(r"[!?\"'«»()]+", " ", query or "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or (query or "").strip()
+
+
+def _parse_yandex_search_html(
+    raw_html: str,
+    final_url: str,
+    fallback_query: str,
+    max_results: int,
+) -> List[ExternalMapPlace]:
+    results: List[ExternalMapPlace] = []
+    seen_ids: set[str] = set()
+
+    # Если Яндекс сразу открыл карточку конкретной организации (URL или canonical)
+    m_direct = YANDEX_ORG_URL_REGEX.search(final_url)
+    if not m_direct:
+        canon_m = re.search(
+            r'<link[^>]+rel="canonical"[^>]+href="([^"]*?/maps/org/[^"]+)"',
+            raw_html,
+            re.IGNORECASE,
+        )
+        if canon_m:
+            m_direct = YANDEX_ORG_URL_REGEX.search(canon_m.group(1))
+    if m_direct:
+        slug, org_id = m_direct.group(1), m_direct.group(2)
+        t_m = re.search(r"<title>([^<]+)</title>", raw_html)
+        raw_title = (
+            html.unescape(t_m.group(1)).split("—")[0].split(",")[0].strip()
+            if t_m
+            else fallback_query
+        )
+        if "яндекс" in raw_title.lower() or "yandex" in raw_title.lower():
+            raw_title = slug.replace("_", " ").title()
+        r_val: Optional[float] = None
+        rev_val: Optional[int] = None
+        r_m = re.search(
+            r'"ratingValue"\s*:\s*"?(\d+[.,]\d+)"?|Рейтинг\s*(\d+[.,]\d+)',
+            raw_html,
+        )
+        if r_m:
+            try:
+                r_val = float((r_m.group(1) or r_m.group(2)).replace(",", "."))
+            except ValueError:
+                pass
+        rev_m = re.search(
+            r'"reviewCount"\s*:\s*"?(\d+)"?|(\d+)\s*(?:отзыв|оцен)',
+            raw_html,
+        )
+        if rev_m:
+            try:
+                rev_val = int(rev_m.group(1) or rev_m.group(2))
+            except ValueError:
+                pass
+        results.append(
+            build_yandex_place(
+                org_id=org_id,
+                slug=slug,
+                name=raw_title,
+                rating=r_val,
+                reviews_count=rev_val,
+            )
+        )
+        seen_ids.add(org_id)
+
+    # Разбор карточек из списка поисковой выдачи
+    item_iter = list(
+        re.finditer(r'data-object="search-list-item"\s+data-id="(\d+)"', raw_html)
+    )
+    for idx, m in enumerate(item_iter):
+        org_id = m.group(1)
+        if org_id in seen_ids:
+            continue
+        start_pos = m.start()
+        end_pos = (
+            item_iter[idx + 1].start()
+            if idx + 1 < len(item_iter)
+            else min(len(raw_html), start_pos + 4500)
+        )
+        chunk = raw_html[start_pos : min(end_pos, start_pos + 4500)]
+
+        href_m = re.search(
+            rf'href="[^"]*?/maps/org/([^/"]+)/{org_id}/?"',
+            chunk,
+        )
+        if not href_m:
+            continue
+        slug = href_m.group(1)
+
+        aria_m = re.search(r'aria-label="([^"]+)"', chunk)
+        name = html.unescape(aria_m.group(1)).strip() if aria_m else slug.replace("_", " ").title()
+
+        plain = re.sub(r"<[^>]+>", " | ", chunk)
+        plain = html.unescape(re.sub(r"(\s*\|\s*)+", " | ", plain))
+
+        rating: Optional[float] = None
+        reviews_count: Optional[int] = None
+        r_m = re.search(r"Рейтинг\s*\|\s*(\d+[.,]\d+)", plain)
+        if r_m:
+            try:
+                rating = float(r_m.group(1).replace(",", "."))
+            except ValueError:
+                pass
+        rev_m = re.search(r"(\d+)\s*(?:оцен\w+|отзыв\w*)", plain)
+        if rev_m:
+            try:
+                reviews_count = int(rev_m.group(1))
+            except ValueError:
+                pass
+
+        addr = ""
+        addr_m = re.search(
+            r'class="search-business-snippet-view__address"[^>]*>([^<]+)<',
+            chunk,
+        )
+        if addr_m:
+            addr = html.unescape(addr_m.group(1)).strip()
+        else:
+            for part in plain.split(" | "):
+                p_clean = part.strip()
+                if (
+                    any(
+                        tok in p_clean.lower()
+                        for tok in ("ул.", "улица", "просп", "массив", "квартал", "кўчаси", "шоҳ", "дом ", "ташкент")
+                    )
+                    and len(p_clean) < 90
+                ):
+                    addr = p_clean
+                    break
+
+        seen_ids.add(org_id)
+        results.append(
+            build_yandex_place(
+                org_id=org_id,
+                slug=slug,
+                name=name,
+                address=addr,
+                rating=rating,
+                reviews_count=reviews_count,
+            )
+        )
+        if len(results) >= max_results:
+            break
+
+    return results
+
+
+async def _search_yandex_via_yahoo(query: str, max_results: int = 5) -> List[ExternalMapPlace]:
+    """Резервный поиск организаций Яндекс Карт через Yahoo (если прямой IP VPS заблокирован Яндексом)."""
+    clean_q = _sanitize_map_query(query)
+    results: List[ExternalMapPlace] = []
+    seen_ids: set[str] = set()
+    async with httpx.AsyncClient(headers=DESKTOP_BROWSER_HEADERS, follow_redirects=True, timeout=7.0) as c:
+        for site in ("yandex.uz/maps/org", "yandex.ru/maps/org"):
+            try:
+                p_q = urllib.parse.quote(f"site:{site} {_with_tashkent(clean_q)}")
+                r = await c.get(f"https://search.yahoo.com/search?p={p_q}")
+                if r.status_code != 200:
+                    continue
+                unq = urllib.parse.unquote(r.text)
+                for m in re.finditer(r"yandex\.(?:uz|ru|com)/maps/org/([A-Za-z0-9_.-]+)/(\d+)", unq):
+                    slug, org_id = m.group(1), m.group(2)
+                    if org_id in seen_ids:
+                        continue
+                    seen_ids.add(org_id)
+                    results.append(
+                        build_yandex_place(
+                            org_id=org_id,
+                            slug=slug,
+                            name=slug.replace("_", " ").title(),
+                        )
+                    )
+                    if len(results) >= max_results:
+                        return results
+            except Exception:
+                continue
+    return results
+
+
 async def search_yandex_places(query: str, max_results: int = 5) -> List[ExternalMapPlace]:
     """
-    Ищет заведения в Яндекс Картах напрямую через мобильную выдачу yandex.uz/maps/?text=...
-    Возвращает до `max_results` карточек с точными org_id, slug, названием, рейтингом и адресом.
+    Ищет заведения в Яндекс Картах:
+    1) Прямая мобильная выдача yandex.uz/maps/?text=... (и зеркало yandex.ru/maps/?text=...)
+    2) Если короткое имя (типа 'Bon!') вернуло пусто — уточнённый запрос с 'кафе'
+    3) Резервный поиск через Yahoo Search (на случай блокировки VPS IP)
     """
-    search_q = _with_tashkent(query.strip())
-    url = f"https://yandex.uz/maps/?text={urllib.parse.quote(search_q)}"
+    clean_q = _sanitize_map_query(query)
+    search_candidates = [_with_tashkent(clean_q)]
+    if len(clean_q) <= 6 or len(clean_q.split()) == 1:
+        search_candidates.append(f"{clean_q} кафе Ташкент")
 
     async with httpx.AsyncClient(
         headers=MOBILE_SAFARI_HEADERS,
         follow_redirects=True,
         timeout=8.0,
     ) as client:
-        r = await client.get(url)
-        if r.status_code != 200:
-            logger.warning("Yandex Maps вернул статус %s для '%s'", r.status_code, query)
-            return []
-
-        raw_html = r.text
-        results: List[ExternalMapPlace] = []
-        seen_ids: set[str] = set()
-
-        # Если Яндекс сразу открыл карточку конкретной организации (URL или canonical)
-        final_url = str(r.url)
-        m_direct = YANDEX_ORG_URL_REGEX.search(final_url)
-        if not m_direct:
-            canon_m = re.search(
-                r'<link[^>]+rel="canonical"[^>]+href="([^"]*?/maps/org/[^"]+)"',
-                raw_html,
-                re.IGNORECASE,
-            )
-            if canon_m:
-                m_direct = YANDEX_ORG_URL_REGEX.search(canon_m.group(1))
-        if m_direct:
-            slug, org_id = m_direct.group(1), m_direct.group(2)
-            t_m = re.search(r"<title>([^<]+)</title>", raw_html)
-            raw_title = html.unescape(t_m.group(1)).split("—")[0].split(",")[0].strip() if t_m else query
-            if "яндекс" in raw_title.lower() or "yandex" in raw_title.lower():
-                raw_title = slug.replace("_", " ").title()
-            r_val: Optional[float] = None
-            rev_val: Optional[int] = None
-            r_m = re.search(r'"ratingValue"\s*:\s*"?(\d+[.,]\d+)"?|Рейтинг\s*(\d+[.,]\d+)', raw_html)
-            if r_m:
+        for domain in ("yandex.uz", "yandex.ru"):
+            for cand_q in search_candidates:
+                url = f"https://{domain}/maps/?text={urllib.parse.quote(cand_q)}"
                 try:
-                    r_val = float((r_m.group(1) or r_m.group(2)).replace(",", "."))
-                except ValueError:
-                    pass
-            rev_m = re.search(r'"reviewCount"\s*:\s*"?(\d+)"?|(\d+)\s*(?:отзыв|оцен)', raw_html)
-            if rev_m:
-                try:
-                    rev_val = int(rev_m.group(1) or rev_m.group(2))
-                except ValueError:
-                    pass
-            results.append(
-                build_yandex_place(
-                    org_id=org_id,
-                    slug=slug,
-                    name=raw_title,
-                    rating=r_val,
-                    reviews_count=rev_val,
-                )
-            )
-            seen_ids.add(org_id)
+                    r = await client.get(url)
+                except Exception as e:
+                    logger.warning("Ошибка запроса %s для '%s': %s", domain, cand_q, e)
+                    continue
+                if r.status_code != 200:
+                    logger.warning("%s вернул статус %s для '%s'", domain, r.status_code, cand_q)
+                    break
+                if "showcaptcha" in str(r.url).lower() or "smartcaptcha" in r.text.lower():
+                    logger.warning("%s выдал капчу для '%s'", domain, cand_q)
+                    break
+                parsed = _parse_yandex_search_html(r.text, str(r.url), clean_q, max_results)
+                if parsed:
+                    return parsed
 
-        # Разбор карточек из списка поисковой выдачи
-        item_iter = list(
-            re.finditer(r'data-object="search-list-item"\s+data-id="(\d+)"', raw_html)
-        )
-        for idx, m in enumerate(item_iter):
-            org_id = m.group(1)
-            if org_id in seen_ids:
-                continue
-            start_pos = m.start()
-            end_pos = (
-                item_iter[idx + 1].start()
-                if idx + 1 < len(item_iter)
-                else min(len(raw_html), start_pos + 4500)
-            )
-            chunk = raw_html[start_pos : min(end_pos, start_pos + 4500)]
+    # Фоллбэк для датацентровых IP VPS
+    return await _search_yandex_via_yahoo(clean_q, max_results=max_results)
 
-            href_m = re.search(
-                rf'href="[^"]*?/maps/org/([^/"]+)/{org_id}/?"',
-                chunk,
-            )
-            if not href_m:
-                continue
-            slug = href_m.group(1)
 
-            aria_m = re.search(r'aria-label="([^"]+)"', chunk)
-            name = html.unescape(aria_m.group(1)).strip() if aria_m else slug.replace("_", " ").title()
+async def _search_2gis_via_yahoo(query: str, max_results: int = 5) -> List[ExternalMapPlace]:
+    """Резервный поиск фирм 2ГИС через Yahoo (на случай блокировки VPS IP)."""
+    clean_q = _sanitize_map_query(query)
+    firm_ids: List[str] = []
+    async with httpx.AsyncClient(headers=DESKTOP_BROWSER_HEADERS, follow_redirects=True, timeout=7.0) as c:
+        try:
+            p_q = urllib.parse.quote(f"site:2gis.uz/tashkent/firm {clean_q}")
+            r = await c.get(f"https://search.yahoo.com/search?p={p_q}")
+            if r.status_code == 200:
+                unq = urllib.parse.unquote(r.text)
+                firm_ids = list(dict.fromkeys(re.findall(r"2gis\.uz/tashkent/firm/(\d+)", unq)))[:max_results]
+        except Exception:
+            pass
 
-            plain = re.sub(r"<[^>]+>", " | ", chunk)
-            plain = html.unescape(re.sub(r"(\s*\|\s*)+", " | ", plain))
+    if not firm_ids:
+        return []
 
-            rating: Optional[float] = None
-            reviews_count: Optional[int] = None
-            r_m = re.search(r"Рейтинг\s*\|\s*(\d+[.,]\d+)", plain)
-            if r_m:
-                try:
-                    rating = float(r_m.group(1).replace(",", "."))
-                except ValueError:
-                    pass
-            rev_m = re.search(r"(\d+)\s*(?:оцен\w+|отзыв\w*)", plain)
-            if rev_m:
-                try:
-                    reviews_count = int(rev_m.group(1))
-                except ValueError:
-                    pass
-
-            addr = ""
-            addr_m = re.search(
-                r'class="search-business-snippet-view__address"[^>]*>([^<]+)<',
-                chunk,
-            )
-            if addr_m:
-                addr = html.unescape(addr_m.group(1)).strip()
-            else:
-                # Фоллбэк: ищем характерный адрес в тексте сниппета
-                for part in plain.split(" | "):
-                    p_clean = part.strip()
-                    if any(
-                        tok in p_clean.lower()
-                        for tok in ("ул.", "улица", "просп", "массив", "квартал", "кўчаси", "шоҳ", "дом ", "ташкент")
-                    ) and len(p_clean) < 90:
-                        addr = p_clean
-                        break
-
-            seen_ids.add(org_id)
-            results.append(
-                build_yandex_place(
-                    org_id=org_id,
-                    slug=slug,
-                    name=name,
-                    address=addr,
-                    rating=rating,
-                    reviews_count=reviews_count,
-                )
-            )
-            if len(results) >= max_results:
-                break
-
-        return results
+    places: List[ExternalMapPlace] = []
+    for fid in firm_ids:
+        p = await resolve_direct_2gis_url(f"https://2gis.uz/tashkent/firm/{fid}")
+        if p:
+            places.append(p)
+    return places
 
 
 async def search_2gis_places(query: str, max_results: int = 5) -> List[ExternalMapPlace]:
     """
-    Ищет заведения в 2ГИС напрямую через SSR-выдачу 2gis.uz/tashkent/search/{query}
-    (с User-Agent TelegramBot).
-    Возвращает до `max_results` карточек с точными firm_id, названием, рейтингом, отзывами и адресом.
+    Ищет заведения в 2ГИС через SSR-выдачу 2gis.uz/tashkent/search/{query}
+    (с резервным User-Agent и фоллбэком на Yahoo Search для VPS IP).
     """
-    clean_q = query.strip()
+    clean_q = _sanitize_map_query(query)
     url = f"https://2gis.uz/tashkent/search/{urllib.parse.quote(clean_q)}"
 
-    async with httpx.AsyncClient(
-        headers=TELEGRAM_BOT_HEADERS,
-        follow_redirects=True,
-        timeout=8.0,
-    ) as client:
-        r = await client.get(url)
-        if r.status_code != 200:
-            logger.warning("2GIS вернул статус %s для '%s'", r.status_code, query)
-            return []
-
-        raw_html = r.text
-        firm_matches = list(
-            re.finditer(
-                r'<a[^>]+href="/([a-z0-9_-]+)/firm/(\d+)[^"]*"[^>]*>(.*?)</a>',
-                raw_html,
-                re.S,
-            )
-        )
-
-        results: List[ExternalMapPlace] = []
-        seen_ids: set[str] = set()
-
-        for idx, m in enumerate(firm_matches):
-            city, firm_id, inner_html = m.group(1), m.group(2), m.group(3)
-            if firm_id in seen_ids:
+    for ua_headers in (TELEGRAM_BOT_HEADERS, {"User-Agent": "WhatsApp/2.23.20.0", "Accept-Language": "ru-RU,ru;q=0.9"}):
+        async with httpx.AsyncClient(
+            headers=ua_headers,
+            follow_redirects=True,
+            timeout=8.0,
+        ) as client:
+            try:
+                r = await client.get(url)
+            except Exception as e:
+                logger.warning("Ошибка 2GIS для '%s': %s", clean_q, e)
+                continue
+            if r.status_code != 200:
+                logger.warning("2GIS вернул статус %s для '%s'", r.status_code, clean_q)
                 continue
 
-            name_txt = re.sub(r"<[^>]+>", " ", inner_html)
-            name_txt = html.unescape(re.sub(r"\s+", " ", name_txt)).strip()
-            if not name_txt:
-                continue
-
-            start_pos = m.end()
-            end_pos = (
-                firm_matches[idx + 1].start()
-                if idx + 1 < len(firm_matches)
-                else min(len(raw_html), start_pos + 3500)
-            )
-            chunk = raw_html[start_pos : min(end_pos, start_pos + 3500)]
-            plain = re.sub(r"<[^>]+>", " | ", chunk)
-            plain = html.unescape(re.sub(r"(\s*\|\s*)+", " | ", plain))
-
-            rating: Optional[float] = None
-            reviews_count: Optional[int] = None
-            r_m = re.search(r"\|\s*(\d[.,]\d)\s*\|\s*(\d+)\s*оцен", plain)
-            if r_m:
-                try:
-                    rating = float(r_m.group(1).replace(",", "."))
-                    reviews_count = int(r_m.group(2))
-                except ValueError:
-                    pass
-
-            addr = ""
-            for part in plain.split(" | "):
-                p_clean = part.replace("\u200b", "").strip()
-                if (
-                    any(
-                        tok in p_clean.lower()
-                        for tok in ("улица", "проспект", "массив", "квартал", "кўчаси", "ташкент", "тумани", "район")
-                    )
-                    and 5 < len(p_clean) < 100
-                    and "оцен" not in p_clean.lower()
-                ):
-                    addr = p_clean
-                    break
-
-            seen_ids.add(firm_id)
-            results.append(
-                build_2gis_place(
-                    firm_id=firm_id,
-                    name=name_txt,
-                    address=addr,
-                    rating=rating,
-                    reviews_count=reviews_count,
-                    city=city,
+            raw_html = r.text
+            firm_matches = list(
+                re.finditer(
+                    r'<a[^>]+href="/([a-z0-9_-]+)/firm/(\d+)[^"]*"[^>]*>(.*?)</a>',
+                    raw_html,
+                    re.S,
                 )
             )
-            if len(results) >= max_results:
-                break
+            if not firm_matches:
+                continue
 
-        return results
+            results: List[ExternalMapPlace] = []
+            seen_ids: set[str] = set()
+
+            for idx, m in enumerate(firm_matches):
+                city, firm_id, inner_html = m.group(1), m.group(2), m.group(3)
+                if firm_id in seen_ids:
+                    continue
+
+                name_txt = re.sub(r"<[^>]+>", " ", inner_html)
+                name_txt = html.unescape(re.sub(r"\s+", " ", name_txt)).strip()
+                if not name_txt:
+                    continue
+
+                start_pos = m.end()
+                end_pos = (
+                    firm_matches[idx + 1].start()
+                    if idx + 1 < len(firm_matches)
+                    else min(len(raw_html), start_pos + 3500)
+                )
+                chunk = raw_html[start_pos : min(end_pos, start_pos + 3500)]
+                plain = re.sub(r"<[^>]+>", " | ", chunk)
+                plain = html.unescape(re.sub(r"(\s*\|\s*)+", " | ", plain))
+
+                rating: Optional[float] = None
+                reviews_count: Optional[int] = None
+                r_m = re.search(r"\|\s*(\d[.,]\d)\s*\|\s*(\d+)\s*оцен", plain)
+                if r_m:
+                    try:
+                        rating = float(r_m.group(1).replace(",", "."))
+                        reviews_count = int(r_m.group(2))
+                    except ValueError:
+                        pass
+
+                addr = ""
+                for part in plain.split(" | "):
+                    p_clean = part.replace("\u200b", "").strip()
+                    if (
+                        any(
+                            tok in p_clean.lower()
+                            for tok in ("улица", "проспект", "массив", "квартал", "кўчаси", "ташкент", "тумани", "район")
+                        )
+                        and 5 < len(p_clean) < 100
+                        and "оцен" not in p_clean.lower()
+                    ):
+                        addr = p_clean
+                        break
+
+                seen_ids.add(firm_id)
+                results.append(
+                    build_2gis_place(
+                        firm_id=firm_id,
+                        name=name_txt,
+                        address=addr,
+                        rating=rating,
+                        reviews_count=reviews_count,
+                        city=city,
+                    )
+                )
+                if len(results) >= max_results:
+                    break
+
+            if results:
+                return results
+
+    return await _search_2gis_via_yahoo(clean_q, max_results=max_results)
 
 
 async def resolve_direct_yandex_url(raw_url: str) -> Optional[ExternalMapPlace]:
