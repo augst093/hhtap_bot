@@ -698,11 +698,15 @@ async def resolve_business_instagram(biz_query: str) -> List[Dict[str, Any]]:
                 r = await client.get(f"https://www.instagram.com/{u}/")
                 if r.status_code != 200:
                     return None
+                if "accounts/login" in str(r.url).lower() or "/challenge" in str(r.url).lower():
+                    return None
                 og_m = re.search(r'property="og:title"\s+content="([^"]+)"', r.text)
                 desc_m = re.search(r'property="og:description"\s+content="([^"]+)"', r.text)
                 if not og_m:
                     return None
                 title = html.unescape(og_m.group(1)).strip()
+                if title.lower().startswith("login"):
+                    return None
                 desc = html.unescape(desc_m.group(1)).strip() if desc_m else ""
                 followers = _parse_followers(desc)
                 return {
@@ -718,7 +722,12 @@ async def resolve_business_instagram(biz_query: str) -> List[Dict[str, Any]]:
 
     valid = [r for r in results if r is not None]
     if not valid:
-        return []
+        # Если Instagram с IP сервера временно просит логин, но профиль точно указан на картах/сайте — возвращаем его!
+        fallback_list: List[Dict[str, Any]] = []
+        for u in ([direct_gmaps_ig] if direct_gmaps_ig else []) + website_igs[:2]:
+            if u and all(x["username"] != u for x in fallback_list):
+                fallback_list.append({"username": u, "title": "", "desc": "", "followers": 0, "score": 500.0})
+        return fallback_list
 
     uz_markers = ("uz", "tashkent", "toshkent", "ташкент", "узбекистан", "osh", "qozon", "birlashtiradi")
     biz_markers = (
