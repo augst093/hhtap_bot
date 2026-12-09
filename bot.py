@@ -252,15 +252,15 @@ def make_main_reply_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [
-                KeyboardButton(text=BTN_HIGH_CHANCE),
+                KeyboardButton(text=BTN_HIGH_CHANCE, style="primary"),
             ],
             [
-                KeyboardButton(text=BTN_MODE_GOOGLE),
-                KeyboardButton(text=BTN_MODE_INSTA),
+                KeyboardButton(text=BTN_MODE_GOOGLE, style="primary"),
+                KeyboardButton(text=BTN_MODE_INSTA, style="danger"),
             ],
             [
                 KeyboardButton(text=BTN_MODE_YANDEX),
-                KeyboardButton(text=BTN_MODE_2GIS),
+                KeyboardButton(text=BTN_MODE_2GIS, style="success"),
             ],
             [
                 KeyboardButton(text=BTN_HUNT_MENU),
@@ -271,7 +271,7 @@ def make_main_reply_keyboard() -> ReplyKeyboardMarkup:
                 KeyboardButton(text=BTN_STATS),
             ],
             [
-                KeyboardButton(text=BTN_RESET_SEEN),
+                KeyboardButton(text=BTN_RESET_SEEN, style="danger"),
             ],
         ],
         resize_keyboard=True,
@@ -286,16 +286,19 @@ def make_start_mode_inline_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(
                     text="🎯 Парсер высоких шансов продаж",
                     callback_data="hc:menu",
+                    style="primary",
                 )
             ],
             [
                 InlineKeyboardButton(
                     text="⭐️ Google Reviews NFC",
                     callback_data="mode:google",
+                    style="primary",
                 ),
                 InlineKeyboardButton(
                     text="📸 Instagram NFC",
                     callback_data="mode:insta",
+                    style="danger",
                 ),
             ],
             [
@@ -306,6 +309,7 @@ def make_start_mode_inline_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(
                     text="🟢 2ГИС NFC",
                     callback_data="mode:2gis",
+                    style="success",
                 ),
             ],
             [
@@ -1126,6 +1130,58 @@ async def cmd_start(message: Message):
         parse_mode=ParseMode.HTML,
         reply_markup=make_start_mode_inline_keyboard(),
     )
+
+
+@router.message(Command("emoji"))
+async def cmd_test_custom_emoji(message: Message):
+    """
+    Тестер премиум-эмодзи:
+    Отправь `/emoji ` + любой премиум-эмодзи (или сделай reply с `/emoji` на сообщение с эмодзи),
+    и бот проверит его ID и возможность отправки в тексте и на кнопке.
+    """
+    custom_ids: List[str] = []
+    for src in (message, message.reply_to_message):
+        if src and src.entities:
+            for ent in src.entities:
+                if ent.type == "custom_emoji" and ent.custom_emoji_id:
+                    custom_ids.append(ent.custom_emoji_id)
+
+    if not custom_ids:
+        await message.reply(
+            "✨ <b>Проверка премиум-эмодзи для бота:</b>\n\n"
+            "Напиши <code>/emoji </code> и вставь рядом любой премиум-эмодзи (или ответь командой <code>/emoji</code> на сообщение с эмодзи).\n"
+            "Я достану его <code>emoji_id</code> и проверю, пропускает ли Telegram его на кнопках и в тексте!",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    eid = custom_ids[0]
+    try:
+        test_kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="Тестовая кнопка с иконкой",
+                        callback_data="hc:noop",
+                        icon_custom_emoji_id=eid,
+                        style="primary",
+                    )
+                ]
+            ]
+        )
+        await message.reply(
+            f"✅ <b>ID:</b> <code>{eid}</code>\n"
+            f'В тексте: <tg-emoji emoji-id="{eid}">⭐️</tg-emoji>\n'
+            "И на кнопке ниже 👇",
+            parse_mode=ParseMode.HTML,
+            reply_markup=test_kb,
+        )
+    except Exception as e:
+        await message.reply(
+            f"ℹ️ <b>ID найден:</b> <code>{eid}</code>\n"
+            f"⚠️ Но Telegram пока не разрешает этому боту отправлять премиум-эмодзи без статуса Fragment:\n<code>{html.escape(str(e))}</code>",
+            parse_mode=ParseMode.HTML,
+        )
 
 
 # ==============================================================================

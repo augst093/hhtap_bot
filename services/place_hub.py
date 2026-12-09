@@ -182,15 +182,15 @@ def format_hub_summary(hub: PlaceHub) -> str:
 
 
 def make_hub_main_keyboard(hub: PlaceHub) -> InlineKeyboardMarkup:
-    """4 главные кнопки выбора платформы: Гугл, Инстаграм, Яндекс, 2ГИС + кнопка CRM/ИИ."""
+    """4 главные цветные кнопки выбора платформы: Гугл, Инстаграм, Яндекс, 2ГИС + кнопка CRM/ИИ."""
     rows: List[List[InlineKeyboardButton]] = [
         [
-            InlineKeyboardButton(text="⭐️ Гугл", callback_data=f"hub:google:{hub.hub_id}:reviews"),
-            InlineKeyboardButton(text="📸 Инстаграм", callback_data=f"hub:insta:{hub.hub_id}:main"),
+            InlineKeyboardButton(text="⭐️ Гугл", callback_data=f"hub:google:{hub.hub_id}:reviews", style="primary"),
+            InlineKeyboardButton(text="📸 Инстаграм", callback_data=f"hub:insta:{hub.hub_id}:main", style="danger"),
         ],
         [
             InlineKeyboardButton(text="🟡 Яндекс", callback_data=f"hub:yandex:{hub.hub_id}:reviews"),
-            InlineKeyboardButton(text="🟢 2ГИС", callback_data=f"hub:2gis:{hub.hub_id}:reviews"),
+            InlineKeyboardButton(text="🟢 2ГИС", callback_data=f"hub:2gis:{hub.hub_id}:reviews", style="success"),
         ],
     ]
     if hub.google_places:
@@ -199,6 +199,7 @@ def make_hub_main_keyboard(hub: PlaceHub) -> InlineKeyboardMarkup:
                 InlineKeyboardButton(
                     text="🤖 ИИ-питчи / 📞 Контакты и CRM",
                     callback_data=f"hub:crm:{hub.hub_id}:main",
+                    style="primary",
                 )
             ]
         )
@@ -361,6 +362,7 @@ def make_hub_platform_keyboard(
                     InlineKeyboardButton(
                         text="🔗 Ссылки на карточки (без формы 5⭐️)",
                         callback_data=f"hub:{platform}:{hub.hub_id}:cards",
+                        style="primary",
                     )
                 ]
             )
@@ -371,6 +373,7 @@ def make_hub_platform_keyboard(
                     InlineKeyboardButton(
                         text=rev_label,
                         callback_data=f"hub:{platform}:{hub.hub_id}:reviews",
+                        style="success",
                     )
                 ]
             )
@@ -381,19 +384,20 @@ def make_hub_platform_keyboard(
                 InlineKeyboardButton(
                     text=f"🔍 Проверить @{top_u} в Instagram ↗️",
                     url=f"https://www.instagram.com/{top_u}/",
+                    style="danger",
                 )
             ]
         )
 
     other_btns: List[InlineKeyboardButton] = []
     if platform != "google":
-        other_btns.append(InlineKeyboardButton(text="⭐️ Гугл", callback_data=f"hub:google:{hub.hub_id}:reviews"))
+        other_btns.append(InlineKeyboardButton(text="⭐️ Гугл", callback_data=f"hub:google:{hub.hub_id}:reviews", style="primary"))
     if platform != "insta":
-        other_btns.append(InlineKeyboardButton(text="📸 Инстаграм", callback_data=f"hub:insta:{hub.hub_id}:main"))
+        other_btns.append(InlineKeyboardButton(text="📸 Инстаграм", callback_data=f"hub:insta:{hub.hub_id}:main", style="danger"))
     if platform != "yandex":
         other_btns.append(InlineKeyboardButton(text="🟡 Яндекс", callback_data=f"hub:yandex:{hub.hub_id}:reviews"))
     if platform != "2gis":
-        other_btns.append(InlineKeyboardButton(text="🟢 2ГИС", callback_data=f"hub:2gis:{hub.hub_id}:reviews"))
+        other_btns.append(InlineKeyboardButton(text="🟢 2ГИС", callback_data=f"hub:2gis:{hub.hub_id}:reviews", style="success"))
     if other_btns:
         rows.append(other_btns)
 
