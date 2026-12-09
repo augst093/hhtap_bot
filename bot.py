@@ -2381,17 +2381,21 @@ async def handle_place_hub_callback(callback: CallbackQuery):
         await callback.answer("⚠️ Карточка устарела. Отправьте название места заново.", show_alert=True)
         return
 
-    if platform == "summary":
+    async def _send_fresh_replacing_old(msg_text: str, kb: InlineKeyboardMarkup):
         try:
-            await callback.message.answer(
-                format_hub_summary(hub),
-                parse_mode=ParseMode.HTML,
-                reply_markup=make_hub_main_keyboard(hub),
-                disable_web_page_preview=True,
-            )
+            await callback.message.delete()
         except Exception:
             pass
+        await callback.message.answer(
+            msg_text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+            disable_web_page_preview=True,
+        )
+
+    if platform == "summary":
         await callback.answer("Выбор платформы")
+        await _send_fresh_replacing_old(format_hub_summary(hub), make_hub_main_keyboard(hub))
         return
 
     if platform == "crm":
@@ -2399,13 +2403,8 @@ async def handle_place_hub_callback(callback: CallbackQuery):
             await callback.answer("Нет данных Google Карт для CRM", show_alert=True)
             return
         first = hub.google_places[0]
-        await callback.message.answer(
-            format_place_card(first),
-            parse_mode=ParseMode.HTML,
-            reply_markup=make_place_keyboard(first),
-            disable_web_page_preview=True,
-        )
         await callback.answer("Карточка и ИИ-питчи")
+        await _send_fresh_replacing_old(format_place_card(first), make_place_keyboard(first))
         return
 
     search_q = hub.display_name or hub.query
@@ -2433,12 +2432,7 @@ async def handle_place_hub_callback(callback: CallbackQuery):
 
         msg_text = format_hub_insta_message(hub)
         kb = make_hub_platform_keyboard(hub, "insta", "main")
-        await callback.message.answer(
-            msg_text,
-            parse_mode=ParseMode.HTML,
-            reply_markup=kb,
-            disable_web_page_preview=True,
-        )
+        await _send_fresh_replacing_old(msg_text, kb)
         return
 
     if platform == "yandex":
@@ -2468,12 +2462,7 @@ async def handle_place_hub_callback(callback: CallbackQuery):
 
     msg_text = format_hub_map_platform_message(hub, platform, view=view)
     kb = make_hub_platform_keyboard(hub, platform, view=view)
-    await callback.message.answer(
-        msg_text,
-        parse_mode=ParseMode.HTML,
-        reply_markup=kb,
-        disable_web_page_preview=True,
-    )
+    await _send_fresh_replacing_old(msg_text, kb)
 
 
 @router.callback_query(F.data.startswith("ig:"))
