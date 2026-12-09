@@ -86,6 +86,17 @@ from services.maps_nfc_service import (
     search_2gis_places,
     search_yandex_places,
 )
+from services.place_hub import (
+    PlaceHub,
+    build_2gis_fallback_branches,
+    extract_insta_handles_from_places,
+    filter_relevant_branches,
+    format_hub_insta_message,
+    format_hub_map_platform_message,
+    format_hub_summary,
+    make_hub_main_keyboard,
+    make_hub_platform_keyboard,
+)
 
 # Настройка логирования
 logging.basicConfig(
@@ -129,6 +140,8 @@ BTN_RESET_SEEN = "🔄 Сбросить просмотренные"
 user_modes: Dict[int, str] = {}
 # Кэш найденных карточек Яндекс Карт и 2ГИС для переключения между филиалами
 extmap_cache: Dict[str, List[ExternalMapPlace]] = {}
+# Кэш единых хабов заведений (Гугл / Инстаграм / Яндекс / 2ГИС)
+place_hub_cache: Dict[str, PlaceHub] = {}
 # Ожидание ввода локации для Парсера высоких шансов продаж: user_id -> "google" | "insta" | "choose"
 user_hc_pending_mode: Dict[int, str] = {}
 # Последняя введённая пользователем локация для быстрого переключения в 1 клик
@@ -2347,6 +2360,122 @@ async def handle_extmap_switch_callback(callback: CallbackQuery):
     await callback.answer(f"📍 Выбран: {places[idx].name[:24]}")
 
 
+@router.callback_query(F.data.startswith("hub:"))
+async def handle_place_hub_callback(callback: CallbackQuery):
+    """
+    Единый обработчик инлайн-кнопок Хаба Заведения:
+    - hub:google:{hub_id}:reviews|cards
+    - hub:yandex:{hub_id}:reviews|cards
+    - hub:2gis:{hub_id}:reviews|cards
+    - hub:insta:{hub_id}:main
+    - hub:summary:{hub_id}:main
+    - hub:crm:{hub_id}:main
+    """
+    parts = callback.data.split(":")
+    if len(parts) < 4:
+        await callback.answer()
+        return
+    platform, hub_id, view = parts[1], parts[2], parts[3]
+    hub = place_hub_cache.get(hub_id)
+    if not hub:
+        await callback.answer("⚠️ Карточка устарела. Отправьте название места заново.", show_alert=True)
+        return
+
+    if platform == "summary":
+        try:
+            await callback.message.answer(
+                format_hub_summary(hub),
+                parse_mode=ParseMode.HTML,
+                reply_markup=make_hub_main_keyboard(hub),
+                disable_web_page_preview=True,
+            )
+        except Exception:
+            pass
+        await callback.answer("Выбор платформы")
+        return
+
+    if platform == "crm":
+        if not hub.google_places:
+            await callback.answer("Нет данных Google Карт для CRM", show_alert=True)
+            return
+        first = hub.google_places[0]
+        await callback.message.answer(
+            format_place_card(first),
+            parse_mode=ParseMode.HTML,
+            reply_markup=make_place_keyboard(first),
+            disable_web_page_preview=True,
+        )
+        await callback.answer("Карточка и ИИ-питчи")
+        return
+
+    search_q = hub.display_name or hub.query
+
+    if platform == "insta":
+        if hub.insta_profiles is None:
+            await callback.answer("📸 Ищу Instagram-аккаунт...")
+            async with ChatActionSender.typing(bot=callback.bot, chat_id=callback.message.chat.id):
+                direct_handles = extract_insta_handles_from_places(hub.google_places)
+                resolved_profiles = await resolve_business_instagram(search_q)
+                merged: List[Dict] = []
+                seen_u: set[str] = set()
+                for u in direct_handles:
+                    if u not in seen_u:
+                        seen_u.add(u)
+                        merged.append({"username": u, "title": hub.display_name, "followers": 0})
+                for rp in resolved_profiles:
+                    u = (rp.get("username") or "").lower()
+                    if u and u not in seen_u:
+                        seen_u.add(u)
+                        merged.append(rp)
+                hub.insta_profiles = merged
+        else:
+            await callback.answer("📸 Instagram NFC")
+
+        msg_text = format_hub_insta_message(hub)
+        kb = make_hub_platform_keyboard(hub, "insta", "main")
+        await callback.message.answer(
+            msg_text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+            disable_web_page_preview=True,
+        )
+        return
+
+    if platform == "yandex":
+        if hub.yandex_places is None:
+            await callback.answer("🟡 Ищу все филиалы в Яндекс Картах...")
+            async with ChatActionSender.typing(bot=callback.bot, chat_id=callback.message.chat.id):
+                raw_ya = await search_yandex_places(search_q, max_results=10)
+                if not raw_ya and hub.query != search_q:
+                    raw_ya = await search_yandex_places(hub.query, max_results=10)
+                hub.yandex_places = filter_relevant_branches(raw_ya, search_q, lambda p: p.name)
+        else:
+            await callback.answer("🟡 Яндекс Карты")
+
+    elif platform == "2gis":
+        if hub.twogis_places is None:
+            await callback.answer("🟢 Ищу все филиалы в 2ГИС...")
+            async with ChatActionSender.typing(bot=callback.bot, chat_id=callback.message.chat.id):
+                raw_dg = await search_2gis_places(search_q, max_results=10)
+                if not raw_dg and hub.query != search_q:
+                    raw_dg = await search_2gis_places(hub.query, max_results=10)
+                filtered_dg = filter_relevant_branches(raw_dg, search_q, lambda p: p.name)
+                hub.twogis_places = filtered_dg if filtered_dg else build_2gis_fallback_branches(hub)
+        else:
+            await callback.answer("🟢 2ГИС")
+    else:
+        await callback.answer("⭐️ Google Карты")
+
+    msg_text = format_hub_map_platform_message(hub, platform, view=view)
+    kb = make_hub_platform_keyboard(hub, platform, view=view)
+    await callback.message.answer(
+        msg_text,
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+        disable_web_page_preview=True,
+    )
+
+
 @router.callback_query(F.data.startswith("ig:"))
 async def handle_instagram_callbacks(callback: CallbackQuery):
     """
@@ -3341,24 +3470,27 @@ async def handle_text_message(message: Message):
                 )
 
             else:
-                logger.info("Текстовый поиск: '%s'", text)
-                places = await resolve_search_text(query=text, max_results=3)
+                logger.info("Текстовый поиск (Единый Хаб): '%s'", text)
+                raw_places = await resolve_search_text(query=text, max_results=10)
+                branches = filter_relevant_branches(raw_places, text, lambda p: p.name) if raw_places else []
+                hub_id = uuid.uuid4().hex[:8]
+                display_name = branches[0].name if branches else text
+                hub = PlaceHub(
+                    hub_id=hub_id,
+                    query=text,
+                    display_name=display_name,
+                    google_places=branches,
+                )
+                place_hub_cache[hub_id] = hub
+                if len(place_hub_cache) > 400:
+                    oldest_hub = next(iter(place_hub_cache))
+                    del place_hub_cache[oldest_hub]
 
-                if not places:
-                    await message.reply(
-                        "🔍 <b>Ничего не найдено</b>\n\n"
-                        f"По запросу «<i>{html.escape(text)}</i>» заведений не обнаружено.\n\n"
-                        "💡 <b>Совет:</b>\n"
-                        "• Добавьте город или улицу (например: <i>Roni Тараса Шевченко Ташкент</i>)\n"
-                        "• Или нажмите <b>«🎯 Автопоиск ТОП-лидов»</b> внизу экрана!",
-                        parse_mode=ParseMode.HTML,
-                    )
-                    return
-
-                await send_places_results(
-                    message,
-                    places,
-                    header=f"🔎 <b>Результаты поиска (Топ-{len(places)}):</b>",
+                await message.reply(
+                    format_hub_summary(hub),
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=make_hub_main_keyboard(hub),
+                    disable_web_page_preview=True,
                 )
 
         except LinkExpansionError as e:
