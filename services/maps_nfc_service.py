@@ -495,7 +495,7 @@ async def search_2gis_places(query: str, max_results: int = 5) -> List[ExternalM
     """
     clean_q = _sanitize_map_query(query)
     url = f"https://2gis.uz/tashkent/search/{urllib.parse.quote(clean_q)}"
-    fast_timeout = httpx.Timeout(6.0, connect=2.5)
+    fast_timeout = httpx.Timeout(5.0, connect=1.5)
 
     for ua_headers in (TELEGRAM_BOT_HEADERS, {"User-Agent": "WhatsApp/2.23.20.0", "Accept-Language": "ru-RU,ru;q=0.9"}):
         async with httpx.AsyncClient(
@@ -588,10 +588,11 @@ async def search_2gis_places(query: str, max_results: int = 5) -> List[ExternalM
             if results:
                 return results
 
-    ddg_places = await _search_2gis_via_ddg(clean_q, max_results=max_results)
-    if ddg_places:
-        return ddg_places
-    return await _search_2gis_via_yahoo(clean_q, max_results=max_results)
+    ddg_places, yahoo_places = await asyncio.gather(
+        _search_2gis_via_ddg(clean_q, max_results=max_results),
+        _search_2gis_via_yahoo(clean_q, max_results=max_results),
+    )
+    return yahoo_places or ddg_places
 
 
 async def resolve_direct_yandex_url(raw_url: str) -> Optional[ExternalMapPlace]:

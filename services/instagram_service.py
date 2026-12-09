@@ -570,6 +570,7 @@ async def _search_web_instagram_handles(biz_query: str) -> List[str]:
     Находит нестандартные никнеймы (например @breadly_boulangerie, @benedict_nukus_tashkent, @testo_by_zamira).
     """
     uq = urllib.parse.quote(f"{biz_query} Ташкент instagram")
+    uq_site = urllib.parse.quote(f"site:instagram.com {biz_query} Ташкент")
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -577,6 +578,7 @@ async def _search_web_instagram_handles(biz_query: str) -> List[str]:
     }
     mirrors = [
         f"https://search.yahoo.com/search?p={uq}",
+        f"https://search.yahoo.com/search?p={uq_site}",
         f"https://uk.search.yahoo.com/search?p={uq}",
     ]
     found: List[str] = []
@@ -584,7 +586,7 @@ async def _search_web_instagram_handles(biz_query: str) -> List[str]:
     async def _query_mirror(url: str) -> List[str]:
         loc: List[str] = []
         try:
-            async with httpx.AsyncClient(headers=headers, follow_redirects=True, timeout=1.6) as c:
+            async with httpx.AsyncClient(headers=headers, follow_redirects=True, timeout=3.0) as c:
                 r = await c.get(url)
                 if r.status_code == 200:
                     txt = urllib.parse.unquote(r.text)
@@ -599,7 +601,7 @@ async def _search_web_instagram_handles(biz_query: str) -> List[str]:
     try:
         res_lists = await asyncio.wait_for(
             asyncio.gather(*[_query_mirror(u) for u in mirrors]),
-            timeout=1.9,
+            timeout=3.4,
         )
         for lst in res_lists:
             for item in lst:
@@ -695,7 +697,7 @@ async def resolve_business_instagram(biz_query: str) -> List[Dict[str, Any]]:
     ]
 
     tg_headers = {"User-Agent": "TelegramBot (like TwitterBot)"}
-    async with httpx.AsyncClient(headers=tg_headers, follow_redirects=True, timeout=4.0) as client:
+    async with httpx.AsyncClient(headers=tg_headers, follow_redirects=True, timeout=2.5) as client:
         async def check_one(u: str) -> Optional[Dict[str, Any]]:
             try:
                 r = await client.get(f"https://www.instagram.com/{u}/")
@@ -725,9 +727,9 @@ async def resolve_business_instagram(biz_query: str) -> List[Dict[str, Any]]:
 
     valid = [r for r in results if r is not None]
     if not valid:
-        # Если Instagram с IP сервера временно просит логин, но профиль точно указан на картах/сайте — возвращаем его!
+        # Если Instagram с IP сервера временно просит логин, но профиль найден на картах/сайте/поисковике — возвращаем его!
         fallback_list: List[Dict[str, Any]] = []
-        for u in ([direct_gmaps_ig] if direct_gmaps_ig else []) + website_igs[:2]:
+        for u in ([direct_gmaps_ig] if direct_gmaps_ig else []) + website_igs[:2] + search_engine_igs[:2]:
             if u and all(x["username"] != u for x in fallback_list):
                 fallback_list.append({"username": u, "title": "", "desc": "", "followers": 0, "score": 500.0})
         return fallback_list
